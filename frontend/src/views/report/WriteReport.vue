@@ -154,6 +154,7 @@ const originalContent = ref('');
 const polishedContent = ref('');
 const polishedResult = ref(null);
 const currentModeText = ref('智能处理');
+
 async function loadProjects() {
  try {
  const response = await projectAPI.getAll();
@@ -343,21 +344,21 @@ async function polishReport() {
  };
  originalContent.value = reportData.projects.map(p => `【${p.projectName}】\n${p.items.join('\n')}`).join('\n\n');
  polishing.value = true;
- polishingText.value = '正在智能分析内容...';
+ polishingText.value = '正在分析内容分类...';
  try {
+ // 由后端根据内容长度与条目数量自动判定精简/拓写
  const response = await aiAPI.polish({ reportData });
  const result = response.data.result;
  if (result && result.projects && Array.isArray(result.projects)) {
  polishedResult.value = result;
  let polishedText = '';
- result.projects.forEach((project, idx) => {
+ result.projects.forEach((project) => {
  if (project.items && Array.isArray(project.items)) {
  polishedText += `【${project.projectName}】\n${project.items.join('\n')}\n\n`;
  }
  });
- polishingText.value = '正在优化表达...';
- const deaiResponse = await aiAPI.deai({ content: polishedText.trim() });
- polishedContent.value = deaiResponse.data.result || polishedText.trim();
+ polishingText.value = '正在统一格式与词汇...';
+ polishedContent.value = polishedText.trim();
  const avgLen = originalContent.value.length / (reportData.projects.reduce((sum, p) => sum + p.items.length, 0) || 1);
  currentModeText.value = avgLen < 30 ? '智能拓写' : avgLen > 80 ? '智能精简' : '智能优化';
  previewVisible.value = true;

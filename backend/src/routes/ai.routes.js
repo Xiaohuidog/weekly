@@ -6,6 +6,6 @@ const { authenticateToken, requireAdmin } = require('../middleware/auth.middlewa
 router.post('/polish', authenticateToken, aiController.polish);
 router.post('/standardize', authenticateToken, requireAdmin, aiController.standardize);
 router.post('/check', authenticateToken, requireAdmin, aiController.check);
-router.post('/deai', authenticateToken, requireAdmin, aiController.removeAI);
+router.post('/deai', authenticateToken, aiController.removeAI);
 
 module.exports = router;

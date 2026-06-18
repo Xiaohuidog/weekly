@@ -200,6 +200,20 @@ const checkDialogVisible = ref(false);
 const checkSummary = ref('');
 const checkIssues = ref([]);
 
+function cleanContentForDisplay(content) {
+  if (!content) return '';
+  let text = String(content);
+  // 去除常见编号前缀：1. / 1、 / 1, / 1.1. / 1,1, / 1-1 / (1) / ①
+  text = text.replace(/^\s*(?:[\(（]\d+[\)\）]|\d+(?:[.、,]\d+)*[.、,]?)\s+/, '');
+  text = text.replace(/^\s*[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮]\s*/, '');
+  text = text.replace(/^\s*[-•·●○★▪◆◇□■▲△▽▼]\s+/, '');
+  text = text.replace(/^\s*\d+[.、\s]+/, '');
+  // 去除「产品设计1,」「产品设计2.」「产品设计3、」等用户手写的中文项目混合编号
+  text = text.replace(/^\s*产品设计\s*\d+\s*[,、.、]\s*/, '');
+  text = text.replace(/^\s*产品设计\s*\d*\s*/, '');
+  return text.trim();
+}
+
 function projectsToText(projects) {
   if (!projects || projects.length === 0) return '';
   const lines = [];
@@ -214,7 +228,7 @@ function projectsToText(projects) {
         if (cat.items) {
           for (let k = 0; k < cat.items.length; k++) {
             const c = cat.items[k];
-            let content = String(c.content || '').replace(/^\s*\d+[.、\s]+/, '').trim();
+            let content = cleanContentForDisplay(c.content);
             lines.push('    ' + (k + 1) + '. ' + content);
           }
         }
