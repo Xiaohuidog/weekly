@@ -48,6 +48,12 @@ const routes = [
     name: 'Stats',
     component: () => import('../views/stats/Stats.vue'),
     meta: { requiresAuth: true, requiresAdmin: true }
+  },
+  {
+    path: '/:pathMatch(.*)*',
+    redirect: () => {
+      return isLoggedIn() ? '/' : '/login';
+    }
   }
 ];
 

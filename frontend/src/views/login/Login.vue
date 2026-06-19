@@ -2,7 +2,7 @@
   <div class="login-page">
     <div class="login-card">
       <div class="logo-section">
-        <img src="/logo.png" alt="logo" class="login-logo" />
+        <img src="/logo.ico" alt="logo" class="login-logo" />
         <h1>周报管理系统</h1>
       </div>
       <el-form :model="form" ref="formRef" label-width="80px" class="login-form" @submit.prevent @keyup.enter.native="handleLogin">
@@ -144,7 +144,7 @@ async function handleLogin() {
     ElMessage.success('登录成功');
     
     setTimeout(() => {
-      window.location.href = 'https://www.hyupco.com/weekly';
+      window.location.href = 'https://xhui.hyupco.com/weekly';
     }, 500);
   } catch (error) {
     ElMessage.error('账号或密码错误，请重试');

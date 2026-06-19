@@ -3,7 +3,7 @@ require('dotenv').config({ path: require('path').join(__dirname, '..', '..', '.e
 
 const API_URL = 'https://api.siliconflow.cn/v1/chat/completions';
 const API_KEY = process.env.SILICON_FLOW_API_KEY;
-const AI_MODEL = process.env.AI_MODEL || 'Qwen/Qwen2.5-72B-Instruct';
+const AI_MODEL = process.env.AI_MODEL || 'deepseek-ai/DeepSeek-V4-Flash';
 
 async function callAI(messages, maxRetries = 2, timeout = 60000) {
   const headers = {

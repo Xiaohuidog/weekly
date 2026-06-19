@@ -2,7 +2,7 @@
   <div class="layout-container">
     <header class="header">
       <div class="logo">
-        <img src="/logo.png" alt="logo" class="logo-image" />
+        <img src="/logo.ico" alt="logo" class="logo-image" />
         <span>周报管理系统</span>
       </div>
       <div class="user-info">
