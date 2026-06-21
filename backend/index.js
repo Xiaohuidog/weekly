@@ -49,6 +49,7 @@ app.use((req, res, next) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/projects', projectRoutes);
+app.use('/api/reports', reportRoutes);
 app.use('/api/report', reportRoutes);
 app.use('/api/summary', summaryRoutes);
 app.use('/api/stats', statsRoutes);

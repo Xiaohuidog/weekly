@@ -24,7 +24,7 @@
             <span class="action-buttons">
               <el-button v-if="canManage(scope.row)" type="text" @click="openEditModal(scope.row)">编辑</el-button>
               <el-button v-if="canManage(scope.row)" type="text" @click="deleteProject(scope.row)">删除</el-button>
-              <el-button v-if="!isSubProject(scope.row)" type="text" @click="openSubProjectModal(scope.row)">添加子项目</el-button>
+              <el-button v-if="!isSubProject(scope.row) && canManage(scope.row)" type="text" @click="openSubProjectModal(scope.row)">添加子项目</el-button>
             </span>
           </template>
         </el-table-column>

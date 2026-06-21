@@ -41,18 +41,22 @@ async function createProject(req, res) {
   try {
     const { name, parent_id } = req.body;
     const userId = req.user.id;
+    const userIsAdmin = req.user.is_admin === 1;
 
     if (!name) {
       return res.status(400).json({ error: '请输入项目名称' });
     }
 
     if (parent_id) {
-      const parent = db.prepare('SELECT id, parent_id FROM projects WHERE id = ?').get(parent_id);
+      const parent = db.prepare('SELECT id, parent_id, created_by FROM projects WHERE id = ?').get(parent_id);
       if (!parent) {
         return res.status(400).json({ error: '父项目不存在' });
       }
       if (parent.parent_id) {
         return res.status(400).json({ error: '项目层级最多支持两级' });
+      }
+      if (!userIsAdmin && parent.created_by !== userId) {
+        return res.status(403).json({ error: '无权限在该项目下添加子项目' });
       }
     }
 
