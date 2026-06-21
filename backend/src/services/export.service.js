@@ -1,6 +1,10 @@
 const PDFDocument = require('pdfkit');
+const fontkit = require('fontkit');
+const { exec } = require('child_process');
 const PizZip = require('pizzip');
 const { Buffer } = require('buffer');
+const fs = require('fs');
+const path = require('path');
 
 function escapeXml(str) {
   if (!str) return '';
@@ -10,6 +14,16 @@ function escapeXml(str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
+}
+
+function escapeHtml(str) {
+  if (!str) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
 }
 
 function stripTrailingPunctuation(str) {
@@ -86,7 +100,8 @@ function generateWordDocument(summaryData) {
       let docParts = [];
 
       // 主标题 - 加粗，sz=52 (26pt)
-      docParts.push(`<w:p><w:pPr><w:spacing w:before="480" w:after="480" w:line="288" w:lineRule="auto"/><w:ind w:left="0"/><w:jc w:val="left"/></w:pPr><w:r><w:rPr><w:rFonts w:hint="eastAsia" w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="等线" w:cs="Arial"/><w:b/><w:sz w:val="52"/></w:rPr><w:t xml:space="preserve">${escapeXml('项目工作周报（' + summaryData.weekStart + '-' + summaryData.weekEnd + '）')}</w:t></w:r></w:p>`);
+      const titleText = '项目工作周报(' + String(summaryData.weekStart || '').replace(/[；：,，。、\s]+/g, '') + '-' + String(summaryData.weekEnd || '').replace(/[；：,，。、\s]+/g, '') + ')';
+      docParts.push(`<w:p><w:pPr><w:spacing w:before="480" w:after="480" w:line="288" w:lineRule="auto"/><w:ind w:left="0"/><w:jc w:val="left"/></w:pPr><w:r><w:rPr><w:rFonts w:hint="eastAsia" w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="等线" w:cs="Arial"/><w:b/><w:sz w:val="52"/></w:rPr><w:t>${escapeXml(titleText)}</w:t></w:r></w:p>`);
 
       // 项目和内容
       summaryData.projects.forEach((project) => {
@@ -128,71 +143,117 @@ ${docParts.join('\n')}
   });
 }
 
-function generatePDFDocument(summaryData) {
-  return new Promise((resolve, reject) => {
-    try {
-      const doc = new PDFDocument({
-        size: 'A4',
-        margin: 50
-      });
-
-      const buffers = [];
-      doc.on('data', buffers.push.bind(buffers));
-      doc.on('end', () => {
-        const pdfBuffer = Buffer.concat(buffers);
-        resolve(pdfBuffer);
-      });
-      doc.on('error', reject);
-
-      // 使用支持中文的字体
-      const cnFontPath = '/Library/Fonts/Arial Unicode.ttf';
-      const cnFont = require('fs').existsSync(cnFontPath) ? cnFontPath : 'Helvetica';
-
-      // 主标题 - 左对齐，26pt，加粗
-      doc.fontSize(26).font('Helvetica-Bold');
-      if (cnFont !== 'Helvetica') {
-        doc.registerFont('cn-bold', cnFont);
-        doc.font('cn-bold');
-      }
-      doc.text(`项目工作周报（${summaryData.weekStart}-${summaryData.weekEnd}）`);
-      doc.moveDown(1.5);
-
-      summaryData.projects.forEach((project) => {
-        // 项目名 - 16pt，加粗
-        if (cnFont !== 'Helvetica') {
-          doc.font('cn-bold');
-        }
-        doc.fontSize(16).text(stripTrailingPunctuation(project.name));
-        doc.moveDown(0.5);
-
-        const sections = project.items || project.categories || [];
-        sections.forEach((section, idx) => {
-          // 分类名 - 15pt，加粗
-          doc.fontSize(15).text(`${idx + 1}. ${stripTrailingPunctuation(section.name)}`);
-          doc.moveDown(0.3);
-
-          // 内容项 - 11pt，左缩进
-          doc.fontSize(11);
-          (section.items || []).forEach((item, itemIdx) => {
-            const cleanContent = stripNumberingPrefix(String(item.content || ''));
-            doc.text(`${itemIdx + 1}. ${cleanContent}`, {
-              indent: 20,
-              align: 'left'
-            });
-          });
-
-          doc.moveDown(1);
-        });
-
-        doc.moveDown(1);
-      });
-
-      doc.end();
-    } catch (error) {
-      console.error('generatePDFDocument error:', error);
-      reject(error);
+async function generatePDFDocument(summaryData) {
+  const puppeteer = require('puppeteer');
+  
+  try {
+    const titleText = '项目工作周报(' + (summaryData.weekStart || '') + '-' + (summaryData.weekEnd || '') + ')';
+    
+    let htmlContent = `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <style>
+    @font-face {
+      font-family: 'PingFang SC';
+      src: local('PingFang SC'), local('Microsoft YaHei'), local('SimHei');
     }
-  });
+    body {
+      font-family: 'PingFang SC', 'Microsoft YaHei', 'SimHei', sans-serif;
+      font-size: 12px;
+      line-height: 1.8;
+      color: #333;
+    }
+    .title {
+      font-size: 18px;
+      font-weight: bold;
+      text-align: center;
+      margin-bottom: 20px;
+      padding-bottom: 15px;
+      border-bottom: 2px solid #333;
+    }
+    .project {
+      font-size: 14px;
+      font-weight: bold;
+      margin-top: 20px;
+      margin-bottom: 12px;
+      color: #222;
+    }
+    .section {
+      font-size: 12px;
+      font-weight: bold;
+      margin-top: 12px;
+      margin-bottom: 6px;
+      color: #444;
+    }
+    .item {
+      font-size: 11px;
+      margin-left: 24px;
+      margin-bottom: 5px;
+      text-align: justify;
+      color: #555;
+    }
+  </style>
+</head>
+<body>
+  <div class="title">${escapeHtml(titleText)}</div>`;
+
+    summaryData.projects.forEach((project) => {
+      htmlContent += `<div class="project">【${escapeHtml(stripTrailingPunctuation(project.name))}】</div>`;
+      
+      const sections = project.items || project.categories || [];
+      sections.forEach((section, idx) => {
+        htmlContent += `<div class="section">${idx + 1}. ${escapeHtml(stripTrailingPunctuation(section.name))}</div>`;
+        
+        (section.items || []).forEach((item, itemIdx) => {
+          let cleanContent = stripNumberingPrefix(String(item.content || ''));
+          if (cleanContent && !cleanContent.endsWith('。') && !cleanContent.endsWith('！') && !cleanContent.endsWith('？')) {
+            cleanContent += '。';
+          }
+          htmlContent += `<div class="item">${itemIdx + 1}. ${escapeHtml(cleanContent)}</div>`;
+        });
+      });
+    });
+
+    htmlContent += `
+</body>
+</html>`;
+
+    const browser = await puppeteer.launch({
+      headless: 'new',
+      args: [
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-gpu',
+        '--disable-dev-shm-usage',
+        '--font-render-hinting=none',
+        '--disable-features=VizDisplayCompositor'
+      ],
+      timeout: 30000
+    });
+    
+    const page = await browser.newPage();
+    await page.setContent(htmlContent, { waitUntil: 'domcontentloaded', timeout: 10000 });
+    
+    const pdfBuffer = await page.pdf({
+      format: 'A4',
+      margin: {
+        top: '20mm',
+        bottom: '20mm',
+        left: '15mm',
+        right: '15mm'
+      },
+      printBackground: true
+    });
+    
+    await browser.close();
+    
+    return pdfBuffer;
+  } catch (error) {
+    console.error('generatePDFDocument error:', error);
+    throw error;
+  }
 }
 
 module.exports = {

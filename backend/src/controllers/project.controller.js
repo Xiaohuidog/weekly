@@ -134,20 +134,25 @@ async function deleteProject(req, res) {
       return res.status(403).json({ error: '无权限删除该项目' });
     }
 
-    const hasChildren = db.prepare('SELECT id FROM projects WHERE parent_id = ?').get(id);
-    if (hasChildren) {
-      return res.status(400).json({ error: '请先删除子项目' });
+    const childProjects = db.prepare('SELECT id, name FROM projects WHERE parent_id = ?').all(id);
+    const projectIdsToCheck = [id, ...childProjects.map(p => p.id)];
+
+    const referencedProject = db.prepare(`
+      SELECT DISTINCT p.id, p.name
+      FROM projects p
+      INNER JOIN report_items ri ON ri.project_id = p.id
+      WHERE p.id IN (${projectIdsToCheck.map(() => '?').join(', ')})
+    `).get(...projectIdsToCheck);
+
+    if (referencedProject) {
+      return res.status(400).json({ error: `项目"${referencedProject.name}"存在周报引用，无法删除` });
     }
 
-    const hasReports = db.prepare('SELECT id FROM report_items WHERE project_id = ?').get(id);
-    if (hasReports) {
-      return res.status(400).json({ error: '该项目存在周报引用，无法删除' });
-    }
+    const stmt = db.prepare('UPDATE projects SET is_active = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?');
+    projectIdsToCheck.forEach(pid => stmt.run(pid));
 
-    db.prepare('UPDATE projects SET is_active = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-      .run(id);
-
-    res.json({ message: '删除成功' });
+    const totalDeleted = projectIdsToCheck.length;
+    res.json({ message: `删除成功（共删除 ${totalDeleted} 个项目）` });
   } catch (error) {
     res.status(500).json({ error: '删除项目失败' });
   }

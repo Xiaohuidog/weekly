@@ -561,7 +561,7 @@ async function exportWord(req, res) {
     };
 
     const buffer = await generateWordDocument(summaryData);
-    const filename = title || `周报_${weekRange.year}年第${weekRange.weekNumber}周`;
+    const filename = title || `项目工作周报(${weekRange.startStr}-${weekRange.endStr})`;
 
     res.json({
       success: true,
@@ -623,7 +623,7 @@ async function exportPDF(req, res) {
     };
 
     const buffer = await generatePDFDocument(summaryData);
-    const filename = encodeURIComponent(title || `周报_${weekRange.year}年第${weekRange.weekNumber}周`);
+    const filename = encodeURIComponent(title || `项目工作周报(${weekRange.startStr}-${weekRange.endStr})`);
 
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}.pdf"`);

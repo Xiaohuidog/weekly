@@ -385,14 +385,15 @@ function stripNumberingPrefix(text) {
   let cleaned = String(text).trim();
   const patterns = [
     /^[\u2460-\u24FF]\s*/,
-    /^\d+\s*[、.,．,，\s]+\s*/,
-    /^\d+([.、．]\d*)*[.、．)\]]?\s*/,
-    /^\d+[.、．]\s*/,
+    /^\d+\s*[、.．,，\s:：;；]+\s*/,
+    /^\d+([.、．:：]\d*)*[.、．:：)\]]?\s*/,
+    /^\d+[.、．:：]\s*/,
     /^\d+\)\s*/,
     /^[\(\（]\d+[\)\）]\s*/,
     /^[-•●◆■]\s*/,
     /^\*\s*/,
-    /^[一二三四五六七八九十]+[、．.]\s*/
+    /^[一二三四五六七八九十]+[、．.:：]\s*/,
+    /^[、，。:：;；\-\s]+/
   ];
   let prev;
   do {
@@ -2088,15 +2089,7 @@ ${JSON.stringify(reportData, null, 2)}
 
     // 拓写模式下：对过于简短的内容进行适当扩展
     if (autoMode !== 'concise') {
-      console.log('[DEBUG] 进入拓写模式，原始内容:', processedItems);
-      processedItems = processedItems.map(item => {
-        const expanded = expandShortContent(item, autoMode);
-        if (expanded !== item) {
-          console.log('[DEBUG] 内容已扩展:', item, '->', expanded);
-        }
-        return expanded;
-      });
-      console.log('[DEBUG] 扩展后内容:', processedItems);
+      processedItems = processedItems.map(item => expandShortContent(item, autoMode));
     }
 
     // 关键修复：合并被错误拆分的残缺片段（如"整性与稳定性"、"Hook"、"el-link"等）

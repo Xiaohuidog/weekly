@@ -3,12 +3,25 @@ const { polishWeeklyReport, polishWeeklyReportStream, standardizeSummary, checkE
 async function polish(req, res) {
   try {
     const { reportData, mode } = req.body;
-    
+
     if (!reportData || !reportData.projects || !Array.isArray(reportData.projects)) {
       return res.status(400).json({ error: '无效的输入数据' });
     }
 
     const result = await polishWeeklyReport(reportData, mode);
+
+    // 确保返回结构稳定：每个项目必须有 projectName 与 items
+    if (result && result.projects && Array.isArray(result.projects)) {
+      result.projects = result.projects.map((p, idx) => {
+        const projectName = p.projectName || p.name || (reportData.projects[idx] && (reportData.projects[idx].projectName || reportData.projects[idx].name)) || '未命名项目';
+        const items = (p.items || []).filter(item => item && typeof item === 'string' && item.trim() && item.trim() !== '。');
+        return {
+          projectName,
+          items
+        };
+      });
+    }
+
     res.json({ result });
   } catch (error) {
     console.error('AI polish error:', error);
@@ -83,14 +96,18 @@ async function standardize(req, res) {
       return res.status(400).json({ error: '无效的输入数据' });
     }
 
-    console.log('AI standardize input:', JSON.stringify(summaryData, null, 2));
-    
     const result = await standardizeSummary(summaryData);
-    
-    console.log('AI standardize result:', JSON.stringify(result, null, 2));
-    console.log('AI standardize result type:', typeof result);
-    console.log('AI standardize has standardizedText:', 'standardizedText' in result);
-    console.log('AI standardize standardizedText value:', result.standardizedText);
+
+    // 确保返回字段存在并为字符串
+    if (!result || typeof result !== 'object') {
+      return res.json({ result: { checkReport: '处理完成', standardizedText: '' } });
+    }
+    if (typeof result.standardizedText !== 'string') {
+      result.standardizedText = '';
+    }
+    if (typeof result.checkReport !== 'string') {
+      result.checkReport = '处理完成';
+    }
     
     res.json({ result });
   } catch (error) {
@@ -108,6 +125,15 @@ async function check(req, res) {
     }
 
     const result = await checkErrors(content);
+    // 确保结构稳定
+    if (!result || typeof result !== 'object') {
+      return res.json({ result: { hasIssues: false, issues: [], fixes: [], standardizedText: content, summary: '未发现问题' } });
+    }
+    if (!Array.isArray(result.issues)) result.issues = [];
+    if (!Array.isArray(result.fixes)) result.fixes = [];
+    if (typeof result.standardizedText !== 'string') result.standardizedText = content;
+    if (typeof result.summary !== 'string') result.summary = '未发现问题';
+
     res.json({ result });
   } catch (error) {
     console.error('AI check error:', error);
@@ -123,7 +149,11 @@ async function removeAI(req, res) {
       return res.status(400).json({ error: '无效的输入数据' });
     }
 
-    const result = await deAI(content);
+    let result = await deAI(content);
+    if (typeof result !== 'string') {
+      result = String(content || '');
+    }
+
     res.json({ result });
   } catch (error) {
     console.error('AI deAI error:', error);
