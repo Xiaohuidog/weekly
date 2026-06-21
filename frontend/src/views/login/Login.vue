@@ -27,7 +27,7 @@
     </div>
     
     <div class="page-footer">
-      <p>Copyright © 2026 xHui</p>
+      <p>Copyright © 2026 xHui Studio</p>
     </div>
   </div>
 </template>
@@ -73,7 +73,7 @@ function generateCaptcha() {
   
   const colors = ['#333333', '#0066cc', '#009900', '#cc0000', '#993399', '#ff6600'];
   
-  const charWidth = 22;
+  const charWidth = 28;
   const totalWidth = code.length * charWidth;
   const startX = (width - totalWidth) / 2;
   
@@ -144,7 +144,7 @@ async function handleLogin() {
     ElMessage.success('登录成功');
     
     setTimeout(() => {
-      window.location.href = 'https://xhui.hyupco.com/weekly';
+      window.location.href = window.location.origin + '/weekly/';
     }, 500);
   } catch (error) {
     ElMessage.error('账号或密码错误，请重试');

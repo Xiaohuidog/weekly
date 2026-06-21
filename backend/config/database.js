@@ -130,6 +130,7 @@ async function initDatabase() {
     try { sqlDb.run('CREATE INDEX IF NOT EXISTS idx_projects_parent ON projects(parent_id)'); } catch(e) {}
     try { sqlDb.run('ALTER TABLE summary_reports ADD COLUMN title TEXT'); } catch(e) {}
     try { sqlDb.run('ALTER TABLE summary_reports ADD COLUMN final_content TEXT'); } catch(e) {}
+    try { sqlDb.run('ALTER TABLE users ADD COLUMN first_login INTEGER NOT NULL DEFAULT 0'); } catch(e) {}
     saveToDisk();
     initialized = true;
     console.log('Database tables created successfully');

@@ -118,8 +118,7 @@
         </div>
       </div>
       <template #footer>
-        <el-button @click="previewVisible = false">取消</el-button>
-        <el-button type="primary" @click="applyPolish">应用润色结果</el-button>
+        <el-button type="primary" :loading="polishing" :disabled="polishing || !polishedResult" @click="applyPolish">应用润色</el-button>
       </template>
     </el-dialog>
   </div>
@@ -343,11 +342,16 @@ async function polishReport() {
  }))
  };
  originalContent.value = reportData.projects.map(p => `【${p.projectName}】\n${p.items.join('\n')}`).join('\n\n');
+ polishedContent.value = 'AI 正在润色，请稍候…';
+ currentModeText.value = '智能处理中';
+ polishedResult.value = null;
+ previewVisible.value = true;
  polishing.value = true;
- polishingText.value = '正在分析内容分类...';
  try {
- // 由后端根据内容长度与条目数量自动判定精简/拓写
- const response = await aiAPI.polish({ reportData });
+ const response = await aiAPI.polishStream({ reportData }, (jsonText) => {
+ const preview = renderPartialJSON(jsonText);
+ if (preview) polishedContent.value = preview;
+ });
  const result = response.data.result;
  if (result && result.projects && Array.isArray(result.projects)) {
  polishedResult.value = result;
@@ -357,42 +361,86 @@ async function polishReport() {
  polishedText += `【${project.projectName}】\n${project.items.join('\n')}\n\n`;
  }
  });
- polishingText.value = '正在统一格式与词汇...';
  polishedContent.value = polishedText.trim();
  const avgLen = originalContent.value.length / (reportData.projects.reduce((sum, p) => sum + p.items.length, 0) || 1);
  currentModeText.value = avgLen < 30 ? '智能拓写' : avgLen > 80 ? '智能精简' : '智能优化';
- previewVisible.value = true;
  } else {
- ElMessage.warning('AI返回格式异常，内容未更新');
+ ElMessage.warning('AI 返回内容格式异常，请重试');
  }
  }
  catch (e) {
- ElMessage.error('AI润色失败，请稍后重试');
+ polishedContent.value = 'AI 润色失败，请稍后重试。';
+ ElMessage.error(e.message || 'AI润色失败，请稍后重试');
  }
  finally {
  polishing.value = false;
  }
 }
 
+function renderPartialJSON(jsonText) {
+ if (!jsonText) return '';
+ const start = jsonText.indexOf('{');
+ if (start === -1) return '';
+ const slice = jsonText.slice(start);
+ let depth = 0;
+ let completeIdx = -1;
+ for (let i = 0; i < slice.length; i++) {
+ if (slice[i] === '{') depth++;
+ else if (slice[i] === '}') {
+ depth--;
+ if (depth === 0) { completeIdx = i; break; }
+ }
+ }
+ const tryText = completeIdx > 0 ? slice.slice(0, completeIdx + 1) : slice;
+ let parsed = null;
+ try { parsed = JSON.parse(tryText); } catch (e) {
+ const lastBrace = tryText.lastIndexOf('}]');
+ if (lastBrace > 0) {
+ try { parsed = JSON.parse(tryText.slice(0, lastBrace + 2) + '}'); } catch (e2) {}
+ }
+ }
+ if (!parsed || !parsed.projects || !Array.isArray(parsed.projects)) return '';
+ let output = '';
+ for (const p of parsed.projects) {
+ if (p.projectName) output += '【' + p.projectName + '】\n';
+ if (p.items && Array.isArray(p.items)) {
+ for (const item of p.items) {
+ if (item && item.trim()) output += item.trim() + '\n';
+ }
+ }
+ output += '\n';
+ }
+ return output.trim() || 'AI 正在润色，请稍候…';
+}
+
 function applyPolish() {
- if (polishedResult.value && polishedResult.value.projects && Array.isArray(polishedResult.value.projects)) {
- polishedResult.value.projects.forEach((project, idx) => {
- const originalProject = reportSections.value.find(s => {
- const projectName = allProjects.value.find(p => p.id === s.projectId)?.name || '未知项目';
- return projectName === project.projectName;
- });
- if (originalProject && project.items && Array.isArray(project.items)) {
- const validItems = project.items
- .filter(item => item && item.trim())
- .map(item => ensureEndPeriod(item))
- .map(item => removeNumbering(item));
- const numberedItems = addStandardNumbering(validItems);
- originalProject.content = numberedItems.join('\n');
- }
- });
- }
- previewVisible.value = false;
- ElMessage.success('AI润色已应用');
+  if (polishedResult.value && polishedResult.value.projects && Array.isArray(polishedResult.value.projects)) {
+    polishedResult.value.projects.forEach((project) => {
+      // 优先使用后端回传的 originalIndex 精确映射到原始项目块；
+      // 如后端未回传 originalIndex，则退回到基于项目名称匹配的方式。
+      let targetSection = null;
+      if (project.originalIndex !== undefined && project.originalIndex !== null
+          && reportSections.value[project.originalIndex]) {
+        targetSection = reportSections.value[project.originalIndex];
+      }
+      if (!targetSection) {
+        targetSection = reportSections.value.find(s => {
+          const projectName = allProjects.value.find(p => p.id === s.projectId)?.name || '未知项目';
+          return projectName === project.projectName;
+        });
+      }
+      if (targetSection && project.items && Array.isArray(project.items)) {
+        const validItems = project.items
+          .filter(item => item && item.trim())
+          .map(item => ensureEndPeriod(item))
+          .map(item => removeNumbering(item));
+        const numberedItems = addStandardNumbering(validItems);
+        targetSection.content = numberedItems.join('\n');
+      }
+    });
+  }
+  previewVisible.value = false;
+  ElMessage.success('AI润色已应用');
 }
 onMounted(() => {
  weekOptions.value = getWeekOptions();

@@ -89,8 +89,7 @@
         </div>
       </div>
       <template #footer>
-        <el-button @click="standardizeDialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="applyStandardize">应用规范内容</el-button>
+        <el-button type="primary" @click="applyStandardize">确认修改</el-button>
       </template>
     </el-dialog>
 
@@ -114,7 +113,7 @@
         </el-table>
       </div>
       <template #footer>
-        <el-button type="primary" @click="checkDialogVisible = false">我知道了</el-button>
+        <el-button type="primary" @click="applyCheckFix">确认修复</el-button>
       </template>
     </el-dialog>
 
@@ -134,8 +133,7 @@
         </div>
       </div>
       <template #footer>
-        <el-button @click="deaiDialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="applyDeAI">应用去AI味内容</el-button>
+        <el-button type="primary" @click="applyDeAI">确认修改</el-button>
       </template>
     </el-dialog>
 
@@ -199,6 +197,8 @@ const aiProcessedFlag = ref(false);
 const checkDialogVisible = ref(false);
 const checkSummary = ref('');
 const checkIssues = ref([]);
+const checkFixes = ref([]);
+const checkFixedText = ref('');
 
 function cleanContentForDisplay(content) {
   if (!content) return '';
@@ -224,7 +224,7 @@ function projectsToText(projects) {
     if (p.items) {
       for (let j = 0; j < p.items.length; j++) {
         const cat = p.items[j];
-        lines.push('  ' + (j + 1) + '. ' + (cat.name || ''));
+        lines.push('  ' + (cat.name || ''));
         if (cat.items) {
           for (let k = 0; k < cat.items.length; k++) {
             const c = cat.items[k];
@@ -369,6 +369,8 @@ async function checkErrors() {
 
     const issues = Array.isArray(result.issues) ? result.issues : [];
     const summary_ = result.summary || '';
+    checkFixes.value = Array.isArray(result.fixes) ? result.fixes : [];
+    checkFixedText.value = result.standardizedText && String(result.standardizedText).trim() ? String(result.standardizedText).trim() : '';
 
     if (result.hasIssues === false || (issues.length === 0 && /未发现|没有问题|没问题/.test(summary_))) {
       checkSummary.value = '未发现明显问题';
@@ -385,6 +387,40 @@ async function checkErrors() {
     checking.value = false;
     aiLoadingVisible.value = false;
   }
+}
+
+function applyCheckFix() {
+  // 1) 优先使用 AI 直接返回的修复后全文
+  if (checkFixedText.value) {
+    reportContent.value = checkFixedText.value;
+    aiProcessedFlag.value = true;
+    checkDialogVisible.value = false;
+    ElMessage.success('已应用全文校对结果');
+    return;
+  }
+
+  // 2) 否则按 fixes 规则逐条替换
+  const fixes = Array.isArray(checkFixes.value) ? checkFixes.value : [];
+  if (fixes.length === 0) {
+    checkDialogVisible.value = false;
+    return;
+  }
+  let text = reportContent.value;
+  let applied = 0;
+  for (const fix of fixes) {
+    if (!fix || !fix.from) continue;
+    if (text.indexOf(fix.from) === -1) continue;
+    text = text.split(fix.from).join(fix.to || '');
+    applied++;
+  }
+  if (applied > 0) {
+    reportContent.value = text;
+    aiProcessedFlag.value = true;
+    ElMessage.success(`已应用 ${applied} 处修复`);
+  } else {
+    ElMessage.info('当前文本中未找到需要替换的片段');
+  }
+  checkDialogVisible.value = false;
 }
 
 async function removeAI() {

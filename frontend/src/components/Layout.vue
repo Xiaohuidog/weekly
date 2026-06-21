@@ -6,7 +6,7 @@
         <span>周报管理系统</span>
       </div>
       <div class="user-info">
-        <div class="user-profile">
+        <div class="user-profile" @click="goToProfile">
           <el-icon class="user-avatar"><UserFilled /></el-icon>
           <span>{{ user?.display_name }}</span>
         </div>
@@ -43,7 +43,7 @@
       </nav>
       
       <div class="copyright">
-        Copyright © 2026 xHui
+        Copyright © 2026<br>xHui Studio
       </div>
     </aside>
     
@@ -68,6 +68,7 @@ const menuItems = [
   { path: '/', label: '我的周报', icon: '📄' },
   { path: '/report/write', label: '写周报', icon: '📝' },
   { path: '/projects', label: '项目管理', icon: '📁' },
+  { path: '/profile', label: '我的', icon: '👤' },
 ];
 
 const adminMenuItems = [
@@ -94,6 +95,10 @@ async function handleLogout() {
     ElMessage.success('已退出登录');
     router.push('/login');
   }
+}
+
+function goToProfile() {
+  router.push('/profile');
 }
 </script>
 
@@ -145,6 +150,14 @@ async function handleLogout() {
   display: flex;
   align-items: center;
   gap: 6px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 4px;
+  transition: background 0.2s;
+}
+
+.user-profile:hover {
+  background: #f3f4f6;
 }
 
 .user-avatar {

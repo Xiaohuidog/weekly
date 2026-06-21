@@ -88,7 +88,8 @@ export const authAPI = {
   login: (data) => axiosInstance.post('/auth/login', data),
   logout: () => axiosInstance.post('/auth/logout'),
   profile: () => axiosInstance.get('/auth/profile'),
-  refresh: () => axiosInstance.post('/auth/refresh')
+  refresh: () => axiosInstance.post('/auth/refresh'),
+  changePassword: (data) => axiosInstance.put('/auth/change-password', data)
 };
 
 export const userAPI = {
@@ -123,6 +124,74 @@ export const summaryAPI = {
 
 export const aiAPI = {
   polish: (data) => axiosInstance.post('/ai/polish', data),
+  polishStream: (data, onChunk) => {
+    return new Promise((resolve, reject) => {
+      const token = localStorage.getItem('token');
+      const abortController = new AbortController();
+      const timeoutId = setTimeout(() => abortController.abort(new Error('请求超时')), 120000);
+      fetch(API_BASE_URL + '/ai/polish-stream', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'text/event-stream',
+          ...(token ? { 'Authorization': 'Bearer ' + token } : {})
+        },
+        body: JSON.stringify(data),
+        signal: abortController.signal
+      }).then(async (resp) => {
+        if (!resp.ok) {
+          const errText = await resp.text();
+          reject(new Error('HTTP ' + resp.status + ': ' + errText));
+          return;
+        }
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+        let finalResult = null;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const events = buffer.split('\n\n');
+          buffer = events.pop() || '';
+          for (const evt of events) {
+            if (!evt.trim()) continue;
+            const lines = evt.split('\n');
+            for (const line of lines) {
+              if (!line.startsWith('data:')) continue;
+              const payload = line.slice(5).trim();
+              if (!payload) continue;
+              try {
+                const obj = JSON.parse(payload);
+                if (obj.type === 'chunk' && typeof onChunk === 'function') {
+                  onChunk(obj.text, null);
+                } else if (obj.type === 'done') {
+                  finalResult = obj.result;
+                } else if (obj.type === 'error') {
+                  clearTimeout(timeoutId);
+                  reject(new Error(obj.message || 'AI 润色失败'));
+                  return;
+                }
+              } catch (e) {}
+            }
+          }
+        }
+        clearTimeout(timeoutId);
+        if (finalResult) {
+          resolve({ data: { result: finalResult } });
+        } else {
+          reject(new Error('AI 未返回有效结果'));
+        }
+      }).catch((err) => {
+        clearTimeout(timeoutId);
+        if (err && (err.name === 'AbortError' || (err.message && err.message.indexOf('aborted') > -1))) {
+          reject(new Error('请求超时，请重试'));
+        } else {
+          reject(err);
+        }
+      });
+    });
+  },
   standardize: (data) => axiosInstance.post('/ai/standardize', data),
   check: (data) => axiosInstance.post('/ai/check', data),
   deai: (data) => axiosInstance.post('/ai/deai', data)

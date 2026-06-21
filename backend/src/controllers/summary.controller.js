@@ -9,25 +9,29 @@ function textToProjects(text) {
   let currentProject = null;
   let currentCategory = null;
 
+  function stripNumbering(str) {
+    return String(str || '')
+      .replace(/^\s*(?:[\(（]\d+[\)\）]|\d+(?:[.、,]\d+)*[.、,]?)\s+/, '')
+      .replace(/^\s*[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮]\s*/, '')
+      .replace(/^\s*\d+[.、\s]+/, '')
+      .trim();
+  }
+
+  function stripTrailingPunctuation(str) {
+    return String(str || '').replace(/[。？！；：,;:\s]+$/, '').trim();
+  }
+
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
 
-    // 计算缩进
     let indent = 0;
     while (indent < rawLine.length && (rawLine.charAt(indent) === ' ' || rawLine.charAt(indent) === '\t')) {
       indent++;
     }
 
-    // 检测是否是内容条目（以数字开头，兼容 1. / 1、/ 1, / 1,1, / 1.1. / (1) / ①）
-    const contentMatch = trimmed.match(/^(?:[\(（]\d+[\)\）]|\d+(?:[.、,]\d+)*[.、,]?)\s+(.+)$/)
-      || trimmed.match(/^[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮]\s+(.+)$/)
-      || trimmed.match(/^(\d+)[.、]\s*(.+)$/);
-
-    const contentText = contentMatch ? (contentMatch[1] || contentMatch[2] || '') : null;
-
-    if (contentText && contentText.trim()) {
+    if (indent >= 4) {
       if (!currentCategory) {
         if (!currentProject) {
           currentProject = { name: '其他', items: [] };
@@ -36,21 +40,16 @@ function textToProjects(text) {
         currentCategory = { name: '内容', items: [] };
         currentProject.items.push(currentCategory);
       }
-      currentCategory.items.push({ content: contentText.trim() });
-    } else if (indent >= 2) {
+      currentCategory.items.push({ content: stripNumbering(trimmed) });
+    } else if (indent >= 1) {
       if (!currentProject) {
         currentProject = { name: '其他', items: [] };
         projects.push(currentProject);
       }
-      const cleanName = trimmed
-        .replace(/^\s*(?:[\(（]\d+[\)\）]|\d+(?:[.、,]\d+)*[.、,]?)\s+/, '')
-        .replace(/^\s*[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮]\s*/, '')
-        .replace(/^\s*\d+[.、\s]+/, '')
-        .trim();
-      currentCategory = { name: cleanName, items: [] };
+      currentCategory = { name: stripTrailingPunctuation(stripNumbering(trimmed)), items: [] };
       currentProject.items.push(currentCategory);
     } else {
-      currentProject = { name: trimmed, items: [] };
+      currentProject = { name: stripTrailingPunctuation(stripNumbering(trimmed)), items: [] };
       currentCategory = null;
       projects.push(currentProject);
     }
@@ -199,8 +198,10 @@ function isTechRole(role_type) {
  * - 一级项目与二级项目的顺序，与项目管理列表完全一致（projects 表 parent_id NULLS FIRST, created_at ASC）
  */
 function groupByProject(reports, items) {
+  console.log('[groupByProject DEBUG] reports.length =', reports.length, 'items.length =', items.length);
+  if (reports.length > 0) console.log('[DEBUG] 第一个报告示例:', JSON.stringify(reports[0]).substring(0, 200));
+  if (items.length > 0) console.log('[DEBUG] 第一个条目示例:', JSON.stringify(items[0]).substring(0, 200));
   const projectInfoMap = {};
-
   // 0) 从 projects 表获取项目的官方顺序（与项目管理列表一致）
   let officialProjectOrder = {};  // project_id -> 全局序号（0, 1, 2, ...）
   let officialProjectMap = {};    // project_id -> { name, parent_id }
@@ -288,6 +289,9 @@ function groupByProject(reports, items) {
     .map(k => parseInt(k))
     .filter(id => !projectInfoMap[id].parent_id);
 
+  console.log('[DEBUG] parentProjectIds =', parentProjectIds);
+  console.log('[DEBUG] projectInfoMap =', JSON.stringify(projectInfoMap));
+
   // 根据官方 order 排序（未在 projects 表中的项目放到最后）
   parentProjectIds.sort((a, b) => {
     const orderA = officialProjectOrder[a] !== undefined ? officialProjectOrder[a] : 9999;
@@ -318,7 +322,10 @@ function groupByProject(reports, items) {
       })
       .map(item => {
         const report = reports.find(r => r.id === item.report_id);
-        if (!report) return null;
+        if (!report) {
+          console.log('[DEBUG] 未找到报告, item.report_id=', item.report_id, '可用报告IDs=', reports.map(r => r.id).join(','));
+          return null;
+        }
         const pid = parseInt(item.project_id);
         const isFromSubProject = pid !== parentId;
         const subProjectName = isFromSubProject ? projectInfoMap[pid].name : '';
@@ -333,6 +340,8 @@ function groupByProject(reports, items) {
         };
       })
       .filter(Boolean);
+
+    console.log('[DEBUG] 一级项目', parentId, 'allRawItems.length =', allRawItems.length);
 
     // 按角色分离：产品/UI设计师 → 产品设计块；工程师 → 按二级项目分组
     const productDesignRawItems = allRawItems.filter(item => isProductOrDesignRole(item.role_type));
