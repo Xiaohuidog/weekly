@@ -31,3 +31,6 @@ Thumbs.db
 # Temp files
 temp/
 *.tmp
+
+# Documentation (contains sensitive info)
+doc/
