@@ -1,6 +1,8 @@
 <template>
   <div class="profile-container">
-    <h2 class="page-title">我的</h2>
+    <div class="page-header">
+      <h2>我的</h2>
+    </div>
 
     <el-card class="profile-card" shadow="never">
       <div class="profile-info">
@@ -167,15 +169,21 @@ onMounted(() => {
 
 <style scoped>
 .profile-container {
-  max-width: 720px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: 100%;
+  min-height: 100%;
 }
 
-.page-title {
-  font-size: 22px;
-  font-weight: 600;
-  margin: 0 0 20px;
-  color: #1f2937;
+.page-header {
+  display: flex;
+  align-items: center;
+  margin-bottom: 20px;
+  padding: 0 8px;
+}
+
+.page-header h2 {
+  margin: 0;
+  font-size: 20px;
 }
 
 .profile-card,
