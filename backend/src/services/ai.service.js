@@ -3013,13 +3013,161 @@ function localCheckErrors(content) {
   while (merged.length && merged[merged.length - 1].trim() === '') merged.pop();
 
   let resultText = merged.join('\n');
+  const qualityResult = applyCheckQualityGate(resultText, issues);
+  resultText = qualityResult.text;
 
   return {
-    hasIssues: issues.length > 0,
-    issues: issues,
+    hasIssues: qualityResult.issues.length > 0,
+    issues: qualityResult.issues,
     fixes: fixes,
     standardizedText: resultText,
-    summary: issues.length > 0 ? ('共发现 ' + issues.length + ' 处问题，已自动生成修复建议') : '未发现问题'
+    summary: qualityResult.issues.length > 0 ? ('共发现 ' + qualityResult.issues.length + ' 处问题，已自动生成修复建议') : '未发现问题'
+  };
+}
+
+function applyCheckQualityGate(text, sourceIssues = []) {
+  const issues = Array.isArray(sourceIssues) ? sourceIssues.slice() : [];
+  const seenIssue = new Set(issues.map((item) => [
+    item && item.type,
+    item && item.location,
+    item && item.original,
+    item && item.suggestion
+  ].join('|')));
+
+  const addIssue = (type, location, original, suggestion) => {
+    const issue = {
+      type,
+      location,
+      original: String(original || '').slice(0, 60),
+      suggestion
+    };
+    const key = [issue.type, issue.location, issue.original, issue.suggestion].join('|');
+    if (seenIssue.has(key)) return;
+    seenIssue.add(key);
+    issues.push(issue);
+  };
+
+  const replaceForbiddenWords = (line, location) => {
+    let result = line;
+    FORBIDDEN_WORDS.forEach((word) => {
+      if (!word || !result.includes(word)) return;
+      const replacement = FORBIDDEN_WORD_REPLACEMENTS[word] || '';
+      addIssue('复检质量门-敏感词残留', location, word, replacement ? `替换为"${replacement}"` : '删除');
+      result = result.split(word).join(replacement);
+    });
+    return result;
+  };
+
+  const removeSuspiciousUrls = (line, location) => {
+    let result = line;
+    SUSPICIOUS_URL_PATTERNS.forEach((regex) => {
+      const r = new RegExp(regex.source, regex.flags);
+      result = result.replace(r, (match) => {
+        const isTechTerm = TECH_TERMS.some((term) =>
+          new RegExp('\\b' + term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i').test(match)
+        );
+        if (isTechTerm) return match;
+        addIssue('复检质量门-无关链接残留', location, match, '删除');
+        return '';
+      });
+    });
+    return result;
+  };
+
+  const cleanTitleLine = (line, location) => {
+    const cleaned = stripNumberingPrefix(line)
+      .replace(/[。！？,.!?；;：:\s]+$/g, '')
+      .trim();
+    if (cleaned !== line.trim()) {
+      addIssue('复检质量门-标题格式', location, line.trim(), '标题不加编号和句号');
+    }
+    return cleaned;
+  };
+
+  const output = [];
+  let contentCounter = 0;
+  let previousEmpty = false;
+  const rawLines = String(text || '').split('\n');
+
+  for (let idx = 0; idx < rawLines.length; idx++) {
+    const rawLine = rawLines[idx];
+    const location = '第' + (idx + 1) + '行';
+    const indent = rawLine.slice(0, rawLine.length - rawLine.trimStart().length);
+    let trimmed = rawLine.trim();
+
+    if (!trimmed) {
+      if (!previousEmpty && output.length > 0) output.push('');
+      previousEmpty = true;
+      contentCounter = 0;
+      continue;
+    }
+
+    trimmed = replaceForbiddenWords(trimmed, location);
+    trimmed = removeSuspiciousUrls(trimmed, location);
+    trimmed = trimmed
+      .replace(/[、，]\s*表(?=。|$)/g, '')
+      .replace(/(^|。)\s*表。/g, '$1')
+      .replace(/，\s*提。/g, '。')
+      .replace(/完成升/g, '提升')
+      .replace(/\[敏感词\]/g, '')
+      .replace(/（敏感词）/g, '')
+      .replace(/\(敏感词\)/g, '')
+      .trim();
+
+    if (!trimmed || isGarbageLine(trimmed)) {
+      addIssue('复检质量门-冗余内容', location, rawLine.trim(), '删除');
+      continue;
+    }
+
+    const hasDirtyPrefix = /^\d+\s*[、,，:：;；]\s*/.test(trimmed) || /^\d+\s*\.\s*[,，、]\s*/.test(trimmed);
+    const normalizedBody = stripNumberingPrefix(trimmed);
+    const looksLikeTitle = !/^\d+\s*[.、．,，\s]/.test(trimmed) && isTitleLikeLine(normalizedBody);
+
+    if (looksLikeTitle) {
+      const title = cleanTitleLine(normalizedBody, location);
+      if (title) {
+        output.push(indent + title);
+        previousEmpty = false;
+        contentCounter = 0;
+      }
+      continue;
+    }
+
+    let contentOnly = normalizedBody;
+    if (hasDirtyPrefix) {
+      addIssue('复检质量门-编号格式', location, trimmed.match(/^\d+\s*[^\s\u4e00-\u9fa5A-Za-z0-9]*/)?.[0] || '脏编号', '改为"数字. "格式');
+    }
+
+    contentOnly = removeFluffAndSubjective(contentOnly);
+    contentOnly = removeForbiddenWords(contentOnly);
+    contentOnly = normalizePunctuation(contentOnly);
+    contentOnly = contentOnly
+      .replace(/；\s*数据展示/g, '与数据展示')
+      .replace(/；\s*页面展示/g, '与页面展示')
+      .replace(/；\s*接口联调/g, '与接口联调')
+      .replace(/[，、；：,.!?;:]+$/g, '')
+      .replace(/[。！？]\s*打包[。！？]?$/g, '。')
+      .replace(/\s*打包[。！？]?$/g, '')
+      .trim();
+    contentOnly = fixPunctuationArtifacts(ensureEndPeriod(contentOnly));
+
+    if (!contentOnly || isGarbageLine(contentOnly)) {
+      addIssue('复检质量门-空内容', location, rawLine.trim(), '删除');
+      continue;
+    }
+
+    const contentIndent = indent.length >= 4 ? indent : (indent.length >= 2 ? indent + '  ' : '    ');
+    contentCounter++;
+    output.push(contentIndent + contentCounter + '. ' + contentOnly);
+    previousEmpty = false;
+  }
+
+  while (output.length && output[0].trim() === '') output.shift();
+  while (output.length && output[output.length - 1].trim() === '') output.pop();
+
+  return {
+    text: output.join('\n').replace(/\n{3,}/g, '\n\n').trim(),
+    issues
   };
 }
 
@@ -3251,7 +3399,13 @@ ${content}
         if (!text.includes('\n')) {
           text = restoreLineBreaks(text);
         }
-        parsed.standardizedText = text;
+        const qualityResult = applyCheckQualityGate(text, Array.isArray(parsed.issues) ? parsed.issues : []);
+        parsed.standardizedText = qualityResult.text;
+        parsed.issues = qualityResult.issues;
+        parsed.hasIssues = qualityResult.issues.length > 0;
+        parsed.summary = qualityResult.issues.length > 0
+          ? ('共发现 ' + qualityResult.issues.length + ' 处问题，已自动生成修复建议')
+          : (parsed.summary || '未发现问题');
       }
       return parsed;
     }
