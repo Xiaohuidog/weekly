@@ -3077,6 +3077,8 @@ function applyCheckQualityGate(text, sourceIssues = []) {
   const cleanTitleLine = (line, location) => {
     const cleaned = stripNumberingPrefix(line)
       .replace(/[。！？,.!?；;：:\s]+$/g, '')
+      .replace(/^小序（数转版）$/, '小程序（数转版）')
+      .replace(/^小序$/, '小程序')
       .trim();
     if (cleaned !== line.trim()) {
       addIssue('复检质量门-标题格式', location, line.trim(), '标题不加编号和句号');
@@ -3088,8 +3090,8 @@ function applyCheckQualityGate(text, sourceIssues = []) {
   let contentCounter = 0;
   let previousEmpty = false;
   const actionLinePattern = /^(完成|新增|优化|完善|修复|统一|实现|调整|更新|补充|修改|增强|梳理|搭建|接入|迭代|整合|补齐|打通|上线|发布|识别|统计|汇总|迁移|删除|替换|重构|支持|提供|引入|解决|处理|兼容|适配|提升|改进|配合|推进|开发|默认|移除)/;
-  const continuationFragmentPattern = /^(总、|年度汇总|月度汇总|日均流量|排名查询|以及|并|同时|其中|覆盖|包含|包间|套餐|订单|预定|预约|服务区|应用icon|车辆|客户|支付|进度|ETC网点|加油站|收费站|充电站)/;
-  const incompleteEndPattern = /(月度汇|年度汇|日均流|排名查|页面流|业务逻|接口路|查询功|统计功|页面展|相关接|用户信|客户信|支付信|服务区选取页)$/;
+  const continuationFragmentPattern = /^(总、|年度汇总|月度汇总|日均流量|排名查询|以及|并|同时|其中|覆盖|包含|含|包间|套餐|选择页|订单|预定|预约|服务区|应用icon|车辆|客户|支付|进度|ETC网点|加油站|收费站|充电站|民宿|营地|场地|作逻辑|能（|新增合作|梳理页面流程)/;
+  const incompleteEndPattern = /(月度汇|年度汇|日均流|排名查|页面流|业务逻|接口路|查询功|统计功|页面展|相关接|用户信|客户信|支付信|服务区选取页|包间|套餐|操|相关功|原型设计|界面优化（适配1024×768出口\+入口）)$/;
   const invalidPhrasePattern = /(吃屎的?|傻逼|操你妈|他妈的|滚蛋|去死|废物)/g;
 
   const hasUnclosedBracket = (value) => {
@@ -3110,14 +3112,21 @@ function applyCheckQualityGate(text, sourceIssues = []) {
   const tryMergeWithPrevious = (contentOnly, location) => {
     if (output.length === 0) return false;
     if (!continuationFragmentPattern.test(contentOnly)) return false;
-    const lastIndex = output.length - 1;
+    let lastIndex = output.length - 1;
+    while (lastIndex >= 0 && output[lastIndex].trim() === '') lastIndex--;
+    if (lastIndex < 0) return false;
     const previous = output[lastIndex];
     const previousBody = stripNumberingPrefix(previous.trim()).replace(/[。！？]$/g, '');
-    if (!incompleteEndPattern.test(previousBody) && !hasUnclosedBracket(previousBody)) return false;
+    const shouldMergeSpecial = (
+      (/^新增合作/.test(contentOnly) && previousBody.includes('合作意向补充功能')) ||
+      (/^含/.test(contentOnly) && previousBody.includes('界面优化'))
+    );
+    if (!shouldMergeSpecial && !incompleteEndPattern.test(previousBody) && !hasUnclosedBracket(previousBody)) return false;
     const connector = hasUnclosedBracket(previousBody)
-      ? (/[（(【《，、；：]$/.test(previousBody) ? '' : '、')
+      ? (/[（(【《，、；：]$/.test(previousBody) || (previousBody.endsWith('套餐') && contentOnly.startsWith('选择页')) ? '' : '、')
       : (/[，、；：]$/.test(previousBody) ? '' : '，');
     const mergedBody = fixPunctuationArtifacts(ensureEndPeriod(previousBody + connector + contentOnly));
+    output.splice(lastIndex + 1, output.length - lastIndex - 1);
     output[lastIndex] = previous.replace(/(\d+\.\s).+$/, '$1' + mergedBody);
     addIssue('复检质量门-断词合并', location, contentOnly, '合并到上一条');
     return true;
@@ -3133,7 +3142,6 @@ function applyCheckQualityGate(text, sourceIssues = []) {
     if (!trimmed) {
       if (!previousEmpty && output.length > 0) output.push('');
       previousEmpty = true;
-      contentCounter = 0;
       continue;
     }
 
@@ -3144,6 +3152,7 @@ function applyCheckQualityGate(text, sourceIssues = []) {
       .replace(/(^|。)\s*表。/g, '$1')
       .replace(/，\s*提。/g, '。')
       .replace(/完成升/g, '提升')
+      .replace(/^基于[。！？]?$/g, '')
       .replace(invalidPhrasePattern, '')
       .replace(/\[敏感词\]/g, '')
       .replace(/（敏感词）/g, '')
@@ -3187,6 +3196,11 @@ function applyCheckQualityGate(text, sourceIssues = []) {
     contentOnly = normalizePunctuation(contentOnly);
     contentOnly = contentOnly
       .replace(invalidPhrasePattern, '')
+      .replace(/^基于[。！？]?$/g, '')
+      .replace(/替，换/g, '替换')
+      .replace(/页、面/g, '页面')
+      .replace(/相关工作，补充页面流程与业务逻辑/g, '')
+      .replace(/单校验/g, '表单校验')
       .replace(/；\s*数据展示/g, '与数据展示')
       .replace(/；\s*页面展示/g, '与页面展示')
       .replace(/；\s*接口联调/g, '与接口联调')
@@ -3196,13 +3210,17 @@ function applyCheckQualityGate(text, sourceIssues = []) {
       .replace(/\s*打包[。！？]?$/g, '')
       .trim();
     contentOnly = fixPunctuationArtifacts(ensureEndPeriod(contentOnly));
+    contentOnly = contentOnly
+      .replace(/套餐、选择页/g, '套餐选择页')
+      .replace(/完成智慧经营海丝商城。/g, '')
+      .trim();
 
     if (!contentOnly || isGarbageLine(contentOnly)) {
       addIssue('复检质量门-空内容', location, rawLine.trim(), '删除');
       continue;
     }
 
-    const contentIndent = indent.length >= 4 ? indent : (indent.length >= 2 ? indent + '  ' : '    ');
+    const contentIndent = indent.length >= 4 ? indent : '    ';
     contentCounter++;
     output.push(contentIndent + contentCounter + '. ' + contentOnly);
     previousEmpty = false;
