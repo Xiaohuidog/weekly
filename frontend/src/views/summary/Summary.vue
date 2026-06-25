@@ -59,8 +59,8 @@
 
       <div class="action-buttons">
         <el-button type="success" @click="saveAll">完成编辑</el-button>
-        <el-button type="primary" @click="exportWord">导出Word</el-button>
-        <el-button type="danger" @click="exportPDF">导出PDF</el-button>
+        <el-button type="primary" @click="exportWord" :loading="exportingWord">导出Word</el-button>
+        <el-button type="danger" @click="exportPDF" :loading="exportingPDF">导出PDF</el-button>
       </div>
     </el-card>
 
@@ -199,6 +199,8 @@ const checkSummary = ref('');
 const checkIssues = ref([]);
 const checkFixes = ref([]);
 const checkFixedText = ref('');
+const exportingWord = ref(false);
+const exportingPDF = ref(false);
 
 function cleanContentForDisplay(content) {
   if (!content) return '';
@@ -299,6 +301,30 @@ async function saveAll() {
     ElMessage.success('保存成功');
   } catch (e) {
     ElMessage.error('保存失败');
+  }
+}
+
+async function saveCurrentContentBeforeExport() {
+  if (!reportContent.value.trim()) {
+    ElMessage.warning('本周还未有周报内容');
+    return false;
+  }
+
+  try {
+    await summaryAPI.save({
+      week_start_date: selectedWeek.value,
+      content: JSON.stringify(summary.value.projects),
+      final_content: reportContent.value,
+      processed_by_ai: aiProcessedFlag.value,
+      checked_by_ai: false,
+      title: reportTitle.value
+    });
+    aiProcessedFlag.value = false;
+    summary.value.hasFinalContent = true;
+    return true;
+  } catch (e) {
+    ElMessage.error('保存失败，暂不能导出');
+    return false;
   }
 }
 
@@ -457,8 +483,13 @@ function applyDeAI() {
 }
 
 async function exportWord() {
-  if (!reportContent.value.trim()) {
-    ElMessage.warning('暂无内容');
+  if (exportingWord.value) {
+    return;
+  }
+  exportingWord.value = true;
+  const saved = await saveCurrentContentBeforeExport();
+  if (!saved) {
+    exportingWord.value = false;
     return;
   }
   const filename = reportTitle.value.trim() || '项目工作周报';
@@ -498,12 +529,20 @@ async function exportWord() {
     .catch(function (error) {
       console.error('Export error:', error);
       ElMessage.error('导出失败');
+    })
+    .finally(function () {
+      exportingWord.value = false;
     });
 }
 
 async function exportPDF() {
-  if (!reportContent.value.trim()) {
-    ElMessage.warning('暂无内容');
+  if (exportingPDF.value) {
+    return;
+  }
+  exportingPDF.value = true;
+  const saved = await saveCurrentContentBeforeExport();
+  if (!saved) {
+    exportingPDF.value = false;
     return;
   }
   const filename = reportTitle.value.trim() || '项目工作周报';
@@ -532,16 +571,19 @@ async function exportPDF() {
       } else {
         ElMessage.error('导出失败');
       }
+      exportingPDF.value = false;
     };
 
     xhr.onerror = function () {
       ElMessage.error('导出失败');
+      exportingPDF.value = false;
     };
 
     xhr.send();
   } catch (e) {
     ElMessage.error('导出PDF失败');
     console.error('Export error:', e);
+    exportingPDF.value = false;
   }
 }
 

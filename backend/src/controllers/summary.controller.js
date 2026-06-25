@@ -549,46 +549,38 @@ async function resetFinalContent(req, res) {
   }
 }
 
+function getSavedExportProjects(weekStartDate) {
+  const savedSummary = db.prepare(`
+    SELECT final_content FROM summary_reports WHERE week_start_date = ?
+  `).get(weekStartDate);
+
+  const finalContent = savedSummary && savedSummary.final_content ? savedSummary.final_content.trim() : '';
+  if (!finalContent) {
+    return null;
+  }
+
+  if (finalContent.startsWith('[') || finalContent.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(finalContent);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  return textToProjects(finalContent);
+}
+
 async function exportWord(req, res) {
   try {
     const { week_start_date, title } = req.query;
     const date = week_start_date ? new Date(week_start_date) : new Date();
     const weekRange = getWeekRange(date);
+    const weekStartDate = formatDateFull(weekRange.start);
 
-    const savedSummary = db.prepare(`
-      SELECT final_content FROM summary_reports WHERE week_start_date = ?
-    `).get(formatDateFull(weekRange.start));
-
-    let projects;
-    if (savedSummary && savedSummary.final_content) {
-      const fc = savedSummary.final_content.trim();
-      if (fc.startsWith('[') || fc.startsWith('{')) {
-        try {
-          projects = JSON.parse(savedSummary.final_content);
-        } catch (e) {
-          projects = null;
-        }
-      } else {
-        projects = textToProjects(savedSummary.final_content);
-      }
-    }
-
+    const projects = getSavedExportProjects(weekStartDate);
     if (!projects || projects.length === 0) {
-      const reports = db.prepare(`
-        SELECT wr.*, u.username, u.display_name, u.role_type
-        FROM weekly_reports wr
-        JOIN users u ON wr.user_id = u.id
-        WHERE wr.week_start_date = ? AND wr.status = 'submitted'
-      `).all(formatDateFull(weekRange.start));
-
-      const items = db.prepare(`
-        SELECT ri.*, p.name as project_name, p.parent_id
-        FROM report_items ri
-        JOIN projects p ON ri.project_id = p.id
-        WHERE ri.report_id IN (SELECT id FROM weekly_reports WHERE week_start_date = ?)
-      `).all(formatDateFull(weekRange.start));
-
-      projects = groupByProject(reports, items);
+      return res.status(400).json({ success: false, error: '本周还未有周报内容' });
     }
 
     const summaryData = {
@@ -616,41 +608,11 @@ async function exportPDF(req, res) {
     const { week_start_date, title } = req.query;
     const date = week_start_date ? new Date(week_start_date) : new Date();
     const weekRange = getWeekRange(date);
+    const weekStartDate = formatDateFull(weekRange.start);
 
-    const savedSummary = db.prepare(`
-      SELECT final_content FROM summary_reports WHERE week_start_date = ?
-    `).get(formatDateFull(weekRange.start));
-
-    let projects;
-    if (savedSummary && savedSummary.final_content) {
-      const fc = savedSummary.final_content.trim();
-      if (fc.startsWith('[') || fc.startsWith('{')) {
-        try {
-          projects = JSON.parse(savedSummary.final_content);
-        } catch (e) {
-          projects = null;
-        }
-      } else {
-        projects = textToProjects(savedSummary.final_content);
-      }
-    }
-
+    const projects = getSavedExportProjects(weekStartDate);
     if (!projects || projects.length === 0) {
-      const reports = db.prepare(`
-        SELECT wr.*, u.username, u.display_name, u.role_type
-        FROM weekly_reports wr
-        JOIN users u ON wr.user_id = u.id
-        WHERE wr.week_start_date = ? AND wr.status = 'submitted'
-      `).all(formatDateFull(weekRange.start));
-
-      const items = db.prepare(`
-        SELECT ri.*, p.name as project_name, p.parent_id
-        FROM report_items ri
-        JOIN projects p ON ri.project_id = p.id
-        WHERE ri.report_id IN (SELECT id FROM weekly_reports WHERE week_start_date = ?)
-      `).all(formatDateFull(weekRange.start));
-
-      projects = groupByProject(reports, items);
+      return res.status(400).json({ error: '本周还未有周报内容' });
     }
 
     const summaryData = {
