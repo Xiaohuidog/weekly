@@ -4,6 +4,8 @@ require('dotenv').config({ path: require('path').join(__dirname, '..', '..', '.e
 const API_URL = 'https://api.siliconflow.cn/v1/chat/completions';
 const API_KEY = process.env.SILICON_FLOW_API_KEY;
 const AI_MODEL = process.env.AI_MODEL || 'deepseek-ai/DeepSeek-V4-Flash';
+const SUMMARY_TOOL_TIMEOUT_MS = Number(process.env.SUMMARY_TOOL_TIMEOUT_MS || 45000);
+const USE_REMOTE_SUMMARY_AI = process.env.USE_REMOTE_SUMMARY_AI === '1';
 
 async function callAI(messages, maxRetries = 2, timeout = 60000) {
   const headers = {
@@ -181,7 +183,7 @@ const GRAMMAR_ISSUE_PATTERNS = [
 ];
 
 const TECH_TERMS = [
-  'Hook', 'el-link', 'el-button', 'el-table', 'el-form', 'el-input', 'el-select',
+  '通用Hook', 'Hook', 'el-link', 'el-button', 'el-table', 'el-form', 'el-input', 'el-select',
   'API', 'URL', 'DTO', 'JSON', 'HTTP', 'REST', 'SSE', 'WebSocket',
   'Vue', 'React', 'Node.js', 'Spring', 'MyBatis', 'SQL', 'MySQL', 'SQLite',
   'Git', 'Docker', 'Kubernetes', 'CI', 'CD', 'Jenkins', 'Nginx',
@@ -492,6 +494,7 @@ function ensureEndPeriod(text) {
 function fixPunctuationArtifacts(text) {
   if (!text) return text;
   let result = text;
+  result = result.replace(/通用[\s，、。；;:：]+Hook/g, '通用Hook');
 
   // 先保护技术术语：替换为临时标记
   const termMap = new Map();
@@ -567,6 +570,9 @@ function fixPunctuationArtifacts(text) {
   });
   // 8. 修复句尾残留的顿号（"字段、" → "字段"）
   result = result.replace(/([\u4e00-\u9fa5A-Za-z])、。/g, '$1。');
+  // 8.1 清理断词后残留的孤立字，避免出现"、表。"、"，表。"这类破句
+  result = result.replace(/[、，]\s*表(?=。|$)/g, '');
+  result = result.replace(/(^|。)\s*表。/g, '$1');
   
   // 9. 修复"，展示，" 这类连续逗号+动词+逗号模式（多出来的逗号）
   //    如"，展示，提升" → "，展示提升"
@@ -590,12 +596,13 @@ function fixPunctuationArtifacts(text) {
   termMap.forEach((term, placeholder) => {
     result = result.replace(placeholder, term);
   });
+  result = result.replace(/通用[\s，、。；;:：]+Hook/g, '通用Hook');
 
   return result;
 }
 
 function mergeBrokenItems(items) {
-  const validStartRegex = /^(新增|优化|完善|修复|统一|实现|调整|更新|补充|修改|增强|抽象|梳理|搭建|接入|迭代|整合|补齐|梳理|打通|上线|发布|识别|统计|汇总|迁移|删除|替换|重构|重写|支持|提供|引入|解决|处理|兼容|适配|提升|改进|加快|加速|降低|减少|去除|整理|简化)/;
+  const validStartRegex = /^(新增|优化|完善|修复|统一|实现|调整|更新|补充|修改|增强|抽象|梳理|搭建|接入|迭代|整合|补齐|梳理|打通|上线|发布|识别|统计|汇总|迁移|删除|替换|重构|重写|支持|提供|引入|解决|处理|兼容|适配|提升|改进|加快|加速|降低|减少|去除|整理|简化|制作|规范|根据反馈)/;
   if (!Array.isArray(items) || items.length === 0) return items;
 
   const result = [];
@@ -667,6 +674,9 @@ function mergeBrokenItems(items) {
       /^完善[\u4e00-\u9fa5A-Za-z]{2,10}功能$/,
       /^实现[\u4e00-\u9fa5A-Za-z]{2,10}功能$/
     ];
+    if (validStartRegex.test(clean) && /(页面|接口|联调|模拟|优化|重构|调整|开发|实现|处理|维护|体积|弹窗|详情页|实名认证|电子签约|签约流程)/.test(clean)) {
+      return false;
+    }
     for (const re of shortValidPatterns) {
       if (re.test(clean)) return false;
     }
@@ -720,7 +730,7 @@ function mergeBrokenItems(items) {
       shouldMerge = true;
     } else if (prevEndsIncomplete && !validStartRegex.test(item)) {
       shouldMerge = true;
-    } else if (isVeryShort(item) && result.length > 0) {
+    } else if (isVeryShort(item) && result.length > 0 && !validStartRegex.test(item)) {
       // 当前条非常短，而且已经有前一条——优先考虑合并
       shouldMerge = true;
     }
@@ -786,6 +796,1137 @@ function formatOutput(items, mode) {
     if (!seen.has(it)) {
       seen.add(it);
       deduped.push(it);
+    }
+  });
+  return deduped;
+}
+
+const POLISH_ACTION_RE = /^(完成|新增|优化|完善|修复|统一|实现|调整|更新|补充|修改|增强|抽象|梳理|搭建|接入|迭代|整合|补齐|打通|上线|发布|识别|统计|汇总|迁移|删除|替换|重构|重写|支持|提供|引入|解决|处理|兼容|适配|提升|改进|整理|设计|开发|制作|规范|根据反馈)/;
+
+function repairVaguePolishSentence(text) {
+  let result = String(text || '').trim();
+  if (!result) return '';
+
+  result = result.replace(/[、，]\s*表(?=。|$)/g, '');
+  result = result.replace(/(^|。)\s*表。/g, '$1');
+  result = result.replace(/通用[\s，、。；;:：]+Hook/g, '通用Hook');
+  result = result.replace(/etc(?=申办|服务|激活|网点)/gi, 'ETC');
+  result = result.replace(/对接智能客户/g, '对接智能客服');
+  result = result.replace(/，提。(?=完成|$)/g, '。');
+  result = result.replace(/完成升([^\n。]{2,30})/g, '提升$1');
+  result = result.replace(/相关工作相关工作/g, '相关工作');
+  result = result.replace(/UI页面页面/g, '页面');
+  result = result.replace(/UI页面重构/g, '页面重构');
+  result = result.replace(/页面页面重构/g, '页面重构');
+  if (/^表[。！？]?$/.test(result)) return '';
+
+  if (/^完成小程序线上版本[。！？]?$/.test(result)) {
+    return '处理小程序线上版本问题，完善页面展示与交互细节。';
+  }
+  if (/^调整智慧能源后台页面[。！？]?$/.test(result)) {
+    return '调整智慧能源后台页面，完善页面展示与配置逻辑。';
+  }
+  if (/^小程序线上版本，合并入发票服务[。！？]?$/.test(result)) {
+    return '处理小程序线上版本问题，合并发票服务相关功能。';
+  }
+  if (/^完成小程序线上版本，合并入发票服务相关工作，补充页面流程与业务逻辑[。！？]?$/.test(result)) {
+    return '处理小程序线上版本问题，合并发票服务相关功能。';
+  }
+  if (/^小程序线上版本，合并入车辆绑定[&＆]解绑[。！？]?$/.test(result)) {
+    return '处理小程序线上版本问题，合并车辆绑定解绑相关功能。';
+  }
+  if (/^完成合并入车辆绑定[&＆]解绑相关工作，补充页面流程与业务逻辑[。！？]?$/.test(result)) {
+    return '合并车辆绑定解绑相关功能，补充页面流程与业务逻辑。';
+  }
+  if (/^完成合并入发票服务相关工作，补充页面流程与业务逻辑[。！？]?$/.test(result)) {
+    return '合并发票服务相关功能，补充页面流程与业务逻辑。';
+  }
+  if (/^详情页修改：开发出行服务详情页，ETC网点、加油站、收费站、充电站[。！？]?$/.test(result)) {
+    return '开发出行服务详情页，覆盖ETC网点、加油站、收费站和充电站。';
+  }
+  if (/^完成规范界面导航，避免出现双导航相关工作，补充页面流程与业务逻辑[。！？]?$/.test(result)) {
+    return '规范界面导航，避免出现双导航。';
+  }
+  if (/^对接完成契约锁视频拍摄上传流程[。！？]?$/.test(result)) {
+    return '完成契约锁视频拍摄上传流程对接。';
+  }
+  if (/^完成对接完成契约锁视频拍摄上传流程相关工作，补充页面流程与业务逻辑[。！？]?$/.test(result)) {
+    return '完成契约锁视频拍摄上传流程对接。';
+  }
+  if (/^对接智能客服，支持页面内框架跳转（还在联调中）[。！？]?$/.test(result)) {
+    return '对接智能客服，支持页面内框架跳转，联调仍在推进。';
+  }
+  if (/^PDF文章，大文件异常崩溃[。！？]?$/.test(result)) {
+    return '修复PDF文章大文件异常崩溃问题。';
+  }
+  if (/^完成PDF文章，大文件异常崩溃相关工作，补充页面流程与业务逻辑[。！？]?$/.test(result)) {
+    return '修复PDF文章大文件异常崩溃问题。';
+  }
+  if (/^民宿、营地、场地需求进行产品原型迭代：?.*依据业务需求优化前台交互原型.*与开发沟通对应功能及需求内容[。！？]?$/.test(result)) {
+    return '迭代民宿、营地、场地产品原型，调整前后台结构并与开发确认需求。';
+  }
+  if (/^完成民宿、营地、场地需求进行产品原型迭代.*依据业务需求优化前台交互原型.*与开发沟通对应功能及需求内容[。！？]?$/.test(result)) {
+    return '迭代民宿、营地、场地产品原型，调整前后台结构并与开发确认需求。';
+  }
+  if (/^民宿、营地、场地需求进行产品原型迭代[。！？]?$/.test(result)) {
+    return '迭代民宿、营地、场地产品原型。';
+  }
+  if (/^依据业务需求优化前台交互原型.*完成多业态产品前后台原型(落地|完成)[。！？]?$/.test(result)) {
+    return '优化多业态前台交互原型，调整后台配套功能结构。';
+  }
+  if (/^完成与开发沟通对应功能及需求内容相关工作，补充页面流程与业务逻辑[。！？]?$/.test(result)) {
+    return '与开发确认功能范围和需求内容。';
+  }
+  if (/^餐厅预约与套餐模块原型设计：?.*按需求调整原型.*预约、改约、取消全链路逻辑[。！？]?$/.test(result)) {
+    return '完成餐厅预约与套餐模块原型设计，理顺预约、改约和取消流程。';
+  }
+  if (/^完成餐厅预约与套餐模块原型设计.*按需求调整原型.*预约、改约、取消全链路逻辑[。！？]?$/.test(result)) {
+    return '完成餐厅预约与套餐模块原型设计，理顺预约、改约和取消流程。';
+  }
+  if (/^新增套餐餐品管理及餐品分类后台原型.*分类新增、编辑、下架、转移、复制等功能[。！？]?$/.test(result)) {
+    return '完善套餐餐品管理及分类后台原型，覆盖录入、分类维护和上下架等功能。';
+  }
+  const pageRefactorTailMatch = result.match(/^完成(.{2,36}?)页面重构，调整页面结构与交互逻辑[。！？]?$/);
+  if (pageRefactorTailMatch) {
+    return `完成${pageRefactorTailMatch[1]}页面重构，优化页面展示。`;
+  }
+
+  if (/^增强供应商合作信息维护能力[。！？]?$/.test(result)) {
+    return '完善供应商合作信息维护功能，补充合作状态、筛选项、品牌信息和补充材料展示逻辑。';
+  }
+  const invoiceDigitalRules = [
+    {
+      pattern: /^数字认证联调[。！？]?$/,
+      value: '完成数字认证流程联调。'
+    },
+    {
+      pattern: /^完成数字认证联调相关工作，补充页面流程与业务逻辑[。！？]?$/,
+      value: '完成数字认证流程联调。'
+    },
+    {
+      pattern: /^ETC申办数字认证接入实名认证页面[。！？]?$/i,
+      value: '接入ETC申办数字认证实名认证页面。'
+    },
+    {
+      pattern: /^ETC申办数字认证创建签约流程接口[。！？]?$/i,
+      value: '接入ETC申办数字认证创建签约流程接口。'
+    },
+    {
+      pattern: /^ETC申办数字认证电子签约页面[。！？]?$/i,
+      value: '接入ETC申办数字认证电子签约页面。'
+    },
+    {
+      pattern: /^ETC申办数字认证签约流程本地模拟[。！？]?$/i,
+      value: '搭建ETC申办数字认证签约流程本地模拟。'
+    },
+    {
+      pattern: /^ETC服务接口联调[。！？]?$/i,
+      value: '完成ETC服务接口联调。'
+    },
+    {
+      pattern: /^完成ETC服务接口联调相关工作，补充页面流程与业务逻辑[。！？]?$/i,
+      value: '完成ETC服务接口联调。'
+    },
+    {
+      pattern: /^etc申办选择类型页面UI重构[。！？]?$/i,
+      value: '完成ETC申办选择类型页面重构。'
+    },
+    {
+      pattern: /^完成etc申办选择类型页面UI?重构相关工作，补充页面流程与业务逻辑[。！？]?$/i,
+      value: '完成ETC申办选择类型页面重构。'
+    },
+    {
+      pattern: /^etc申办上传身份证页面UI重构[。！？]?$/i,
+      value: '完成ETC申办身份证上传页面重构。'
+    },
+    {
+      pattern: /^完成etc申办上传身份证页面UI?重构相关工作，补充页面流程与业务逻辑[。！？]?$/i,
+      value: '完成ETC申办身份证上传页面重构。'
+    },
+    {
+      pattern: /^etc申办上传行驶证页面UI重构[。！？]?$/i,
+      value: '完成ETC申办行驶证上传页面重构。'
+    },
+    {
+      pattern: /^完成etc申办上传行驶证页面UI?重构相关工作，补充页面流程与业务逻辑[。！？]?$/i,
+      value: '完成ETC申办行驶证上传页面重构。'
+    },
+    {
+      pattern: /^etc申办绑定银行账户页面UI重构[。！？]?$/i,
+      value: '完成ETC申办银行账户绑定页面重构。'
+    },
+    {
+      pattern: /^完成etc申办绑定银行账户页面UI?重构相关工作，补充页面流程与业务逻辑[。！？]?$/i,
+      value: '完成ETC申办银行账户绑定页面重构。'
+    },
+    {
+      pattern: /^etc申办收货地址页面UI重构[。！？]?$/i,
+      value: '完成ETC申办收货地址页面重构。'
+    },
+    {
+      pattern: /^etc申办设备申请页面UI重构[。！？]?$/i,
+      value: '完成ETC申办设备申请页面重构。'
+    },
+    {
+      pattern: /^开票功能按业主要求调整[。！？]?$/,
+      value: '按业主要求调整开票功能。'
+    },
+    {
+      pattern: /^完成开票功能按业主要求调整相关工作，补充页面流程与业务逻辑[。！？]?$/,
+      value: '按业主要求调整开票功能。'
+    },
+    {
+      pattern: /^etc服务状态名单详情[。！？]?$/i,
+      value: '完善ETC服务状态名单详情页面。'
+    },
+    {
+      pattern: /^完成etc服务状态名单详情相关工作，补充页面流程与业务逻辑[。！？]?$/i,
+      value: '完善ETC服务状态名单详情页面。'
+    },
+    {
+      pattern: /^开票页面，抬头管理页面模糊查询公司名称[。！？]?$/,
+      value: '完善开票页和抬头管理页公司名称模糊查询。'
+    },
+    {
+      pattern: /^发票服务并帮助中心、开票指南链接网页开发，web-view嵌套[。！？]?$/i,
+      value: '开发发票服务、帮助中心和开票指南网页，完成web-view嵌套。'
+    },
+    {
+      pattern: /^发票服务页面文字、文字布局样式修改[。！？]?$/,
+      value: '调整发票服务页面文案和文字布局样式。'
+    },
+    {
+      pattern: /^发票服务公司名模糊查询功能，样式交互重构[。！？]?$/,
+      value: '重构发票服务公司名模糊查询功能和交互样式。'
+    },
+    {
+      pattern: /^完成发票服务公司名模糊查询功能，样式交互页面重构，调整页面结构与交互逻辑[。！？]?$/,
+      value: '重构发票服务公司名模糊查询功能和交互样式。'
+    },
+    {
+      pattern: /^开发发票服务、帮助中心和开票指南网页，完成web-view嵌套[。！？]?$/i,
+      value: '开发发票服务、帮助中心和开票指南网页，完成web-view嵌套。'
+    },
+    {
+      pattern: /^修复查看发票，在体验版无法正常预览[。！？]?$/,
+      value: '修复体验版查看发票无法正常预览问题。'
+    },
+    {
+      pattern: /^完成卡签补办接入数字存证相关工作，补充页面流程与业务逻辑[。！？]?$/,
+      value: '接入卡签补办数字存证，补充页面流程与业务逻辑。'
+    },
+    {
+      pattern: /^完成开票列表，显示未开票之外的数据相关工作，补充页面流程与业务逻辑[。！？]?$/,
+      value: '调整开票列表数据展示，支持查看未开票之外的数据。'
+    },
+    {
+      pattern: /^完成解除车牌占用数字存证接入相关工作，补充页面流程与业务逻辑[。！？]?$/,
+      value: '接入解除车牌占用数字存证，补充业务流程。'
+    },
+    {
+      pattern: /^完成解除车牌占用数字存证相关工作，补充页面流程与业务逻辑[。！？]?$/,
+      value: '完善解除车牌占用数字存证流程。'
+    },
+    {
+      pattern: /^完成挂失数字存证接入相关工作，补充页面流程与业务逻辑[。！？]?$/,
+      value: '接入挂失数字存证，补充业务流程。'
+    },
+    {
+      pattern: /^完成etc激活数字存证相关工作，补充页面流程与业务逻辑[。！？]?$/i,
+      value: '接入ETC激活数字存证，补充业务流程。'
+    },
+    {
+      pattern: /^完成发票服务提出优化调整相关工作，补充页面流程与业务逻辑[。！？]?$/,
+      value: '根据反馈优化发票服务提交页面，调整提交流程和交互细节。'
+    },
+    {
+      pattern: /^发票服务提出优化调整[。！？]?$/,
+      value: '根据反馈优化发票服务提交页面，调整提交流程和交互细节。'
+    },
+    {
+      pattern: /^测试app端认证结束后跳转失败问题[。！？]?$/i,
+      value: '测试APP端认证结束后跳转失败问题。'
+    },
+    {
+      pattern: /^测试etc申办流程中，绑定银行卡、收货地址、设备申请页面[。！？]?$/i,
+      value: '测试ETC申办流程，覆盖银行卡、收货地址和设备申请页面。'
+    }
+  ];
+  for (const rule of invoiceDigitalRules) {
+    if (rule.pattern.test(result)) return rule.value;
+  }
+  const prototypeRewriteRules = [
+    {
+      pattern: /^制作服务区包间、套餐预订页面原型设计，梳理预订流程与交互逻辑[。！？]?$/,
+      value: '完成服务区包间及套餐预订页面原型，明确预订流程和关键交互逻辑。'
+    },
+    {
+      pattern: /^制作民宿公寓展示原型，呈现房型、配套及入住相关信息板块[。！？]?$/,
+      value: '完成民宿公寓展示原型，明确房型、配套和入住信息结构。'
+    },
+    {
+      pattern: /^制作营地介绍原型，展示场地风貌、游玩项目与服务配套内容[。！？]?$/,
+      value: '完成营地介绍原型，梳理场地风貌、游玩项目和服务配套。'
+    },
+    {
+      pattern: /^制作服务区场地介绍原型，划分场地类型，明晰场地相关参数信息[。！？]?$/,
+      value: '完成服务区场地介绍原型，划分场地类型并明确参数信息。'
+    },
+    {
+      pattern: /^制作套餐维护后台原型搭建，规划套餐编辑、上架、管理操作界面[。！？]?$/,
+      value: '完成套餐维护后台原型，规划套餐编辑、上架和管理操作界面。'
+    }
+  ];
+  for (const rule of prototypeRewriteRules) {
+    if (rule.pattern.test(result)) return rule.value;
+  }
+
+  const webOnlineRules = [
+    {
+      pattern: /^web线上优化，高速路况地图默认缩放等级调整到县级[。！？]?$/i,
+      value: '调整高速路况地图默认缩放等级至县级。'
+    },
+    {
+      pattern: /^web线上优化，高速路况图层默认显示事件和路况[。！？]?$/i,
+      value: '优化高速路况图层默认显示规则。'
+    },
+    {
+      pattern: /^web线上优化，高速路况事件详情弹窗，详情内容字体颜色调整[。！？]?$/i,
+      value: '调整高速路况事件详情弹窗字体颜色。'
+    }
+  ];
+  for (const rule of webOnlineRules) {
+    if (rule.pattern.test(result)) return rule.value;
+  }
+
+  const uiRewriteRules = [
+    { pattern: /^欠费补缴UI重构：?完成欠费补缴页面的UI[。！？]?$/, value: '完成欠费补缴页面重构，优化页面展示。' },
+    { pattern: /^完成欠费补缴页面的UI[。！？]?$/, value: '完成欠费补缴页面重构，优化页面展示。' },
+    { pattern: /^为他人代缴UI重构[。！？]?$/, value: '完成为他人代缴页面重构。' },
+    { pattern: /^完成为他人代缴UI?重构相关工作，补充页面流程与业务逻辑[。！？]?$/, value: '完成为他人代缴页面重构。' },
+    { pattern: /^账单查询UI重构[。！？]?$/, value: '完成账单查询页面重构。' },
+    { pattern: /^完成账单查询UI?重构相关工作，补充页面流程与业务逻辑[。！？]?$/, value: '完成账单查询页面重构。' },
+    { pattern: /^首页修改：?调整首页布局页面样式及模块展示逻辑[。！？]?$/, value: '调整首页布局样式和模块展示逻辑。' },
+    { pattern: /^长者模式UI调整[。！？]?$/, value: '调整长者模式页面样式。' },
+    { pattern: /^完成长者模式UI调整相关工作，补充页面流程与业务逻辑[。！？]?$/, value: '调整长者模式页面样式。' },
+    { pattern: /^车辆管理UI页面重构[。！？]?$/, value: '完成车辆管理页面重构。' },
+    { pattern: /^客户信息变更UI页面重构[。！？]?$/, value: '完成客户信息变更页面重构。' },
+    { pattern: /^变更支付信息UI页面重构[。！？]?$/, value: '完成变更支付信息页面重构。' },
+    { pattern: /^进度查询修改UI页面重构[。！？]?$/, value: '完成进度查询页面重构。' },
+    { pattern: /^首页地图：?完成首页地图组件的50%开发（进行中）[。！？]?$/, value: '推进首页地图组件开发，完成约50%功能。' },
+    { pattern: /^首页调整[。！？]?$/, value: '调整首页页面展示。' },
+    { pattern: /^完成首页调整相关工作，补充页面流程与业务逻辑[。！？]?$/, value: '调整首页页面展示。' },
+    { pattern: /^ETC网点详情调整[。！？]?$/i, value: '调整ETC网点详情页面展示。' }
+    ,
+    { pattern: /^完成ETC网点详情调整相关工作，补充页面流程与业务逻辑[。！？]?$/i, value: '调整ETC网点详情页面展示。' }
+  ];
+  for (const rule of uiRewriteRules) {
+    if (rule.pattern.test(result)) return rule.value;
+  }
+
+  const uiGenericMatch = result.match(/^(.+?)UI(?:页面)?重构[：:]?完成(.+?)页面的UI[。！？]?$/);
+  if (uiGenericMatch) {
+    const object = uiGenericMatch[2].trim() || uiGenericMatch[1].trim();
+    return `完成${object}页面重构，优化页面展示。`;
+  }
+  const uiPageMatch = result.match(/^(.{2,30}?)UI页面重构[。！？]?$/);
+  if (uiPageMatch) {
+    return `完成${uiPageMatch[1].trim()}页面重构。`;
+  }
+  const uiSimpleMatch = result.match(/^(.{2,30}?)UI重构[。！？]?$/);
+  if (uiSimpleMatch) {
+    return `完成${uiSimpleMatch[1].trim()}页面重构。`;
+  }
+  const prototypeReviewMatch = result.match(/^完成?(.+?原型)、原型评审会相关工作，补充页面流程与业务逻辑[。！？]?$/);
+  if (prototypeReviewMatch) {
+    return `完成${prototypeReviewMatch[1]}、原型评审会相关工作，补充页面流程与业务逻辑。`;
+  }
+
+  const vagueMatch = result.match(/^增强(.{2,40}?)(能力|体验|效果)[。！？]?$/);
+  if (vagueMatch) {
+    const object = vagueMatch[1]
+      .replace(/相关$/, '')
+      .replace(/维护$/, '维护功能')
+      .trim();
+    return `完善${object}，补充页面流程与业务逻辑。`;
+  }
+
+  return result;
+}
+
+function cleanPolishItem(text) {
+  if (!text) return '';
+  let result = stripNumberingPrefix(String(text));
+  result = result.replace(/U调整/g, 'UI调整');
+  result = result.replace(/通用[\s，、。；;:：]+Hook/g, '通用Hook');
+  result = removeFluffAndSubjective(result);
+  result = removeForbiddenWords(result);
+  result = normalizePunctuation(result);
+  result = result.replace(/重构了/g, '重构');
+  result = result.replace(/统一修调整/g, '统一调整');
+  result = result.replace(/修调整/g, '调整');
+  result = result.replace(/，完成功能设计与代码实现/g, '');
+  result = result.replace(/(，整理供应商信息与合作流程){2,}/g, '，整理供应商信息与合作流程');
+  result = result.replace(/(不断|持续|进一步|积极|稳步|逐步|有序|全面|深入|大力|着力|加快|努力|全力)([\u4e00-\u9fa5])/g, '$2');
+  result = result.replace(/^[，。、；：\s]+/, '').replace(/[，、；：\s]+$/g, '');
+  result = repairVaguePolishSentence(result);
+  result = ensureEndPeriod(result);
+  result = fixPunctuationArtifacts(result);
+  result = repairVaguePolishSentence(result);
+  result = result.replace(/通用[\s，、。；;:：]+Hook/g, '通用Hook');
+  return result && result !== '。' ? result : '';
+}
+
+function splitColonPolishItem(text) {
+  const normalized = String(text || '').trim().replace(/U调整/g, 'UI调整');
+  const match = normalized.match(/^([^：:]{2,24})[：:]\s*(.+)$/);
+  if (!match) return null;
+
+  const scope = match[1].trim();
+  let body = match[2].trim();
+  if (!body) return null;
+
+  if (/附近优化/.test(scope) && /我的附近详情页/.test(body)) {
+    return '优化我的附近详情页逻辑与UI。';
+  }
+  if (/Web首页|web首页|首页/.test(scope) && /消息弹窗/.test(body)) {
+    body = body.replace(/^完成?/, '');
+    return `完成${body}`;
+  }
+  if (/线上优化/.test(scope)) {
+    return `优化${scope.replace(/优化$/, '')}线上问题，处理页面展示与交互细节。`;
+  }
+  if (!POLISH_ACTION_RE.test(body)) {
+    if (/优化/.test(scope)) return `优化${body}`;
+    if (/新增|创建/.test(scope)) return `完成${body}`;
+    return `完成${scope}${body}`;
+  }
+  return body;
+}
+
+function splitCompoundPolishItem(text) {
+  let source = stripNumberingPrefix(String(text || '').trim());
+  if (!source) return [];
+  source = source.replace(/U调整/g, 'UI调整');
+
+  if (/ETC申办数字认证/.test(source) && /实名认证页面/.test(source) && /创建签约流程接口/.test(source)) {
+    const parts = [];
+    if (/实名认证页面/.test(source)) parts.push('接入ETC申办数字认证实名认证页面。');
+    if (/创建签约流程接口/.test(source)) parts.push('接入ETC申办数字认证创建签约流程接口。');
+    if (/电子签约页面/.test(source)) parts.push('接入ETC申办数字认证电子签约页面。');
+    if (/本地模拟/.test(source)) parts.push('搭建ETC申办数字认证签约流程本地模拟。');
+    if (/ETC服务接口联调/.test(source)) parts.push('完成ETC服务接口联调。');
+    return parts;
+  }
+
+  const sentenceParts = source
+    .split(/[。；;\n]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  const result = [];
+  const boundaryRe = /^(Web首页|web首页|首页|附近优化|ETC|小程序|Web端|web端|管理后台|个人中心|供应链|收费政策|车辆绑定|绑定类型|他人手机号|本人手机号|实名认证页面|电子签约页面|创建签约流程接口)/;
+
+  sentenceParts.forEach((part) => {
+    if (/开发出行服务详情页/.test(part) && /ETC网点、加油站、收费站、充电站/.test(part)) {
+      result.push(part);
+      return;
+    }
+    const commaParts = part.split(/[，,]/).map((seg) => seg.trim()).filter(Boolean);
+    const shouldSplitByComma = commaParts.length > 1 && commaParts.slice(1).some((seg) => boundaryRe.test(seg) || /^[^：:]{2,24}[：:]/.test(seg));
+    const parts = shouldSplitByComma ? commaParts : [part];
+    parts.forEach((seg) => {
+      const colonResult = splitColonPolishItem(seg);
+      result.push(colonResult || seg);
+    });
+  });
+
+  return result;
+}
+
+function expandAmbiguousPolishItem(text) {
+  const clean = String(text || '').replace(/[。！？\s]+$/g, '').trim();
+  if (!clean) return '';
+
+  const exactRules = [
+    { pattern: /^完成?原型细节调整$/, value: '完成原型页面细节调整，补充交互逻辑与功能说明。' },
+    { pattern: /^调整各前台页面视觉与交互规范$/, value: '统一调整各前台页面视觉与交互规范，保持页面风格一致。' },
+    { pattern: /^供应链新增需求原型$/, value: '完成供应链新增需求原型设计，梳理页面流程与交互逻辑。' },
+    { pattern: /^个人中心重构$/, value: '完成个人中心页面重构，调整页面结构与交互逻辑。' },
+    { pattern: /^web线上优化$/i, value: '优化Web端线上问题，处理页面展示与交互细节。' },
+    { pattern: /^小程序线上版本$/, value: '处理小程序线上版本问题，完善页面展示与交互细节。' }
+  ];
+  for (const rule of exactRules) {
+    if (rule.pattern.test(clean)) return rule.value;
+  }
+
+  const prototypeReviewMatch = clean.match(/^(.+?原型)[，,、]\s*原型评审会$/);
+  if (prototypeReviewMatch) {
+    return `完成${prototypeReviewMatch[1]}、原型评审会相关工作，补充页面流程与业务逻辑。`;
+  }
+
+  if (/^[\u4e00-\u9fa5A-Za-z0-9（）()]+原型$/.test(clean) && !POLISH_ACTION_RE.test(clean)) {
+    return `完成${clean}设计，梳理页面流程与交互逻辑。`;
+  }
+  if (/重构$/.test(clean) && !POLISH_ACTION_RE.test(clean)) {
+    return `完成${clean.replace(/重构$/, '')}页面重构，调整页面结构与交互逻辑。`;
+  }
+  if (/线上优化$/i.test(clean) && !POLISH_ACTION_RE.test(clean)) {
+    return `优化${clean.replace(/线上优化$/i, '')}线上问题，处理页面展示与交互细节。`;
+  }
+  if (clean.length < 16 && !POLISH_ACTION_RE.test(clean)) {
+    return `完成${clean}相关工作，补充页面流程与业务逻辑。`;
+  }
+  return ensureEndPeriod(clean);
+}
+
+function mergeRelatedPolishItems(items) {
+  const source = Array.isArray(items) ? items.slice() : [];
+  const used = new Set();
+  const result = [];
+  let uiSummary = null;
+  let policySummary = null;
+
+  const uiGroupIndexes = [];
+  source.forEach((item, idx) => {
+    if (/(车辆绑定.*UI.*重构|绑定类型.*UI.*重构|他人手机号.*绑.*卡.*UI.*重构|本人手机号.*绑.*卡.*UI.*重构)/.test(item)) {
+      uiGroupIndexes.push(idx);
+    }
+  });
+  if (uiGroupIndexes.length >= 3) {
+    uiGroupIndexes.forEach((idx) => used.add(idx));
+    uiSummary = '完成车辆绑定与手机号绑卡相关页面UI重构，覆盖车辆绑定解绑、绑定类型、他人手机号绑卡和本人手机号绑卡页面。';
+  }
+
+  const policyIndexes = [];
+  source.forEach((item, idx) => {
+    if (!used.has(idx) && /收费政策/.test(item)) policyIndexes.push(idx);
+  });
+  if (policyIndexes.length >= 3) {
+    policyIndexes.forEach((idx) => used.add(idx));
+    policySummary = '梳理收费政策相关内容，合并处理政策配置、页面展示与说明维护。';
+  }
+
+  let emittedUi = false;
+  let emittedPolicy = false;
+  source.forEach((item, idx) => {
+    if (uiSummary && uiGroupIndexes.includes(idx)) {
+      if (!emittedUi) {
+        result.push(uiSummary);
+        emittedUi = true;
+      }
+      return;
+    }
+    if (policySummary && policyIndexes.includes(idx)) {
+      if (!emittedPolicy) {
+        result.push(policySummary);
+        emittedPolicy = true;
+      }
+      return;
+    }
+    if (!used.has(idx)) result.push(item);
+  });
+  return result;
+}
+
+function splitAccidentallyMergedPolishItems(items) {
+  const result = [];
+  (items || []).forEach((item) => {
+    let text = String(item || '').trim();
+    const targetedSeparators = [
+      /，(?=发票服务并帮助中心)/g,
+      /，(?=发票服务页面文字)/g,
+      /，(?=发票服务公司名模糊查询功能)/g,
+      /，(?=完成发票服务公司名模糊查询功能)/g,
+      /，(?=开发发票服务、帮助中心和开票指南网页)/g,
+      /，(?=修复查看发票)/g,
+      /，(?=测试app端认证结束后跳转失败问题)/gi,
+      /，(?=测试etc申办流程)/gi,
+      /，(?=对接智能客服)/g,
+      /，(?=完成[^，。；]{2,40}数字存证(接入)?相关工作，补充页面流程与业务逻辑)/g,
+      /，(?=完善[^，。；]{2,40}数字存证流程)/g,
+      /，(?=完成开票列表，显示未开票之外的数据相关工作，补充页面流程与业务逻辑)/g,
+      /，(?=完成发票服务提出优化调整相关工作，补充页面流程与业务逻辑)/g,
+      /，(?=根据反馈优化发票服务提交页面)/g,
+      /，(?=按业主要求调整开票功能)/g,
+      /，(?=完成车辆管理、客户信息变更、支付信息变更和进度查询页面重构)/g,
+      /，(?=完成[^，。；]{2,60}数字存证，补充业务流程)/g,
+      /，(?=完成[^，。；]{2,60}相关工作，补充页面流程与业务逻辑)/g,
+      /，(?=完成车辆绑定与手机号绑卡相关页面UI重构)/g,
+      /，(?=完成个人中心页面重构)/g,
+      /，(?=完成ETC服务接口联调)/g,
+      /，(?=完成[^，。；]{2,24}原型、原型评审会相关工作，补充页面流程与业务逻辑)/g,
+      /，(?=完成[^，。；]{2,24}原型设计，参与原型评审会)/g,
+      /，(?=完成[^，。；]{2,50}原型，)/g,
+      /，(?=完成[^，。；]{2,50}(设计|开发|重构|接入|联调|梳理|优化)，)/g,
+      /，(?=制作[^，。；]{2,50}(原型|页面|后台|界面|模块))/g
+    ];
+    targetedSeparators.forEach((re) => {
+      text = text.replace(re, '。|SPLIT|');
+    });
+    text.split('|SPLIT|').forEach((part) => {
+      const clean = cleanPolishItem(part);
+      if (clean) result.push(clean);
+    });
+  });
+  return result;
+}
+
+function normalizeStructuredSubtopicItems(rawItems) {
+  const normalized = [];
+  (rawItems || []).forEach((raw) => {
+    const text = String(raw || '').trim();
+    if (!text || !/\n/.test(text) || !/^\s*\d+[.、]/m.test(text) || !/^\s*[①②③④⑤⑥]/m.test(text)) {
+      normalized.push(raw);
+      return;
+    }
+
+    const lines = text.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+    const blocks = [];
+    let current = null;
+    lines.forEach((line) => {
+      const headingMatch = line.match(/^\s*\d+[.、]\s*(.+)$/);
+      if (headingMatch) {
+        if (current) blocks.push(current);
+        current = { title: headingMatch[1].replace(/[；;。]+$/g, '').trim(), details: [] };
+        return;
+      }
+      if (!current) {
+        normalized.push(line);
+        return;
+      }
+      const detail = line.replace(/^[①②③④⑤⑥]\s*/, '').replace(/[；;。]+$/g, '').trim();
+      if (detail) current.details.push(detail);
+    });
+    if (current) blocks.push(current);
+
+    if (blocks.length === 0) {
+      normalized.push(raw);
+      return;
+    }
+
+    blocks.forEach((block) => {
+      const detailText = block.details.join('，');
+      if (!detailText) {
+        normalized.push(block.title);
+        return;
+      }
+      normalized.push(`${block.title}：${detailText}`);
+    });
+  });
+  return normalized;
+}
+
+function extractDigitalEvidenceName(item) {
+  const text = String(item || '');
+  const patterns = [
+    /接入(.+?)数字存证/,
+    /完善(.+?)数字存证流程/,
+    /完成(.+?)数字存证相关工作/,
+    /完成(.+?)数字存证接入相关工作/
+  ];
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
+    if (match && match[1]) {
+      return match[1].replace(/^ETC/i, 'ETC').trim();
+    }
+  }
+  return '';
+}
+
+function mergeDigitalEvidenceItems(items) {
+  const source = Array.isArray(items) ? items.slice() : [];
+  const mergeIndexes = [];
+  const names = [];
+  source.forEach((item, idx) => {
+    const name = extractDigitalEvidenceName(item);
+    if (!name) return;
+    if (/卡签补办/.test(name)) return;
+    if (/解除车牌占用|挂失|ETC激活|解除挂起|变更手机号/.test(name)) {
+      mergeIndexes.push(idx);
+      if (!names.includes(name)) names.push(name);
+    }
+  });
+
+  if (mergeIndexes.length < 2) return source;
+
+  const displayNames = names.length > 3 ? `${names.slice(0, 3).join('、')}等` : names.join('、');
+  const summary = `完成${displayNames}数字存证，补充业务流程。`;
+  const result = [];
+  let emitted = false;
+  source.forEach((item, idx) => {
+    if (mergeIndexes.includes(idx)) {
+      if (!emitted) {
+        result.push(summary);
+        emitted = true;
+      }
+      return;
+    }
+    result.push(item);
+  });
+  return result;
+}
+
+function mergeEtcApplicationItems(items) {
+  const source = Array.isArray(items) ? items.slice() : [];
+  const authIndexes = [];
+  const pageIndexes = [];
+
+  source.forEach((item, idx) => {
+    const text = String(item || '');
+    if (/ETC申办数字认证/.test(text) && /(实名认证页面|创建签约流程接口|电子签约页面|签约流程本地模拟)/.test(text)) {
+      authIndexes.push(idx);
+      return;
+    }
+    if (/ETC申办/i.test(text) && /(选择类型|身份证上传|上传身份证|行驶证上传|上传行驶证|银行账户绑定|绑定银行账户|收货地址|设备申请)/.test(text) && /页面重构/.test(text)) {
+      pageIndexes.push(idx);
+    }
+  });
+
+  if (authIndexes.length < 2 && pageIndexes.length < 2) return source;
+
+  const result = [];
+  let emittedAuth = false;
+  let emittedPages = false;
+  source.forEach((item, idx) => {
+    if (authIndexes.includes(idx)) {
+      if (!emittedAuth) {
+        result.push('接入ETC申办数字认证流程，覆盖实名认证、签约接口、电子签约和本地模拟。');
+        emittedAuth = true;
+      }
+      return;
+    }
+    if (pageIndexes.includes(idx)) {
+      if (!emittedPages) {
+        const hasDevice = pageIndexes.some((pageIdx) => /收货地址|设备申请/.test(source[pageIdx]));
+        result.push(hasDevice
+          ? '完成ETC申办银行卡、收货地址和设备申请页面重构。'
+          : '完成ETC申办选择类型、证件上传和银行账户绑定页面重构。');
+        emittedPages = true;
+      }
+      return;
+    }
+    result.push(item);
+  });
+  return result;
+}
+
+function mergeWebOnlineOptimizationItems(items) {
+  const source = Array.isArray(items) ? items.slice() : [];
+  const roadIndexes = [];
+
+  source.forEach((item, idx) => {
+    const text = String(item || '');
+    if (/高速路况/.test(text) && /(地图默认缩放|图层默认显示|事件详情弹窗|字体颜色)/.test(text)) {
+      roadIndexes.push(idx);
+    }
+  });
+
+  if (roadIndexes.length < 2) return source;
+
+  const result = [];
+  let emitted = false;
+  source.forEach((item, idx) => {
+    if (roadIndexes.includes(idx)) {
+      if (!emitted) {
+        result.push('优化高速路况地图缩放、图层显示和事件详情弹窗样式。');
+        emitted = true;
+      }
+      return;
+    }
+    result.push(item);
+  });
+  return result;
+}
+
+function mergeSupplierChainPlanningItems(items) {
+  const source = Array.isArray(items) ? items.slice() : [];
+  const contractIndexes = [];
+  const scoreIndexes = [];
+  let energyWasMerged = false;
+
+  source.forEach((item, idx) => {
+    const text = String(item || '');
+    if (/供应链合同模块/.test(text)) {
+      contractIndexes.push(idx);
+      if (/智慧能源后台页面调整/.test(text)) energyWasMerged = true;
+    }
+    if (/供应链评分模块/.test(text)) scoreIndexes.push(idx);
+  });
+
+  if (contractIndexes.length === 0 || scoreIndexes.length === 0) return source;
+
+  const result = [];
+  let emitted = false;
+  source.forEach((item, idx) => {
+    if (contractIndexes.includes(idx) || scoreIndexes.includes(idx)) {
+      if (!emitted) {
+        if (energyWasMerged) result.push('调整智慧能源后台页面。');
+        result.push('推进供应链合同模块原型调整及开发进度追踪，整理供应链评分模块需求。');
+        emitted = true;
+      }
+      return;
+    }
+    result.push(item);
+  });
+  return result;
+}
+
+function mergeUiRefactorFamilies(items) {
+  const source = Array.isArray(items) ? items.slice() : [];
+  const paymentIndexes = [];
+  const accountIndexes = [];
+
+  source.forEach((item, idx) => {
+    const text = String(item || '');
+    if (/欠费补缴|为他人代缴|账单查询/.test(text) && /页面重构/.test(text)) {
+      paymentIndexes.push(idx);
+      return;
+    }
+    if (/车辆管理|客户信息变更|变更支付信息|进度查询/.test(text) && /页面重构/.test(text)) {
+      accountIndexes.push(idx);
+    }
+  });
+
+  if (paymentIndexes.length < 2 && accountIndexes.length < 2) return source;
+
+  const result = [];
+  let emittedPayment = false;
+  let emittedAccount = false;
+  source.forEach((item, idx) => {
+    if (paymentIndexes.includes(idx)) {
+      if (!emittedPayment) {
+        result.push('完成欠费补缴、为他人代缴和账单查询页面重构。');
+        emittedPayment = true;
+      }
+      return;
+    }
+    if (accountIndexes.includes(idx)) {
+      if (!emittedAccount) {
+        result.push('完成车辆管理、客户信息变更、支付信息变更和进度查询页面重构。');
+        emittedAccount = true;
+      }
+      return;
+    }
+    result.push(item);
+  });
+  return result;
+}
+
+function mergeOnlineVersionItems(items) {
+  const source = Array.isArray(items) ? items.slice() : [];
+  const indexes = [];
+  let hasInvoice = false;
+  let hasVehicle = false;
+
+  source.forEach((item, idx) => {
+    const text = String(item || '');
+    if (/小程序线上版本问题/.test(text) || /合并(发票服务|车辆绑定解绑)/.test(text)) {
+      indexes.push(idx);
+      if (/发票服务/.test(text)) hasInvoice = true;
+      if (/车辆绑定解绑/.test(text)) hasVehicle = true;
+    }
+  });
+
+  if (indexes.length < 2 || (!hasInvoice && !hasVehicle)) return source;
+
+  const targets = [];
+  if (hasInvoice) targets.push('发票服务');
+  if (hasVehicle) targets.push('车辆绑定解绑');
+  const summary = `处理小程序线上版本问题，合并${targets.join('和')}相关功能。`;
+
+  const result = [];
+  let emitted = false;
+  source.forEach((item, idx) => {
+    if (indexes.includes(idx)) {
+      if (!emitted) {
+        result.push(summary);
+        emitted = true;
+      }
+      return;
+    }
+    result.push(item);
+  });
+  return result;
+}
+
+function mergeHospitalityPrototypeItems(items) {
+  const source = Array.isArray(items) ? items.slice() : [];
+  const multiIndexes = [];
+  const bookingIndexes = [];
+  const mobileIndexes = [];
+  const mealIndexes = [];
+
+  source.forEach((item, idx) => {
+    const text = String(item || '');
+    if (/民宿、营地、场地|多业态|前台交互原型|开发确认功能范围/.test(text)) {
+      multiIndexes.push(idx);
+      return;
+    }
+    if (/餐厅预约与套餐模块|预约、改约和取消|包间预约业务/.test(text)) {
+      bookingIndexes.push(idx);
+      return;
+    }
+    if (/商家移动端便携版包间预约后台原型|手机端快捷操作场景/.test(text)) {
+      mobileIndexes.push(idx);
+      return;
+    }
+    if (/套餐餐品管理|餐品分类后台原型|分类新增、编辑、下架、转移、复制/.test(text)) {
+      mealIndexes.push(idx);
+    }
+  });
+
+  if (multiIndexes.length < 2 && bookingIndexes.length < 2 && mobileIndexes.length === 0 && mealIndexes.length === 0) {
+    return source;
+  }
+
+  const result = [];
+  const emitted = { multi: false, booking: false, mobile: false, meal: false };
+  source.forEach((item, idx) => {
+    if (multiIndexes.includes(idx)) {
+      if (!emitted.multi) {
+        result.push('迭代民宿、营地、场地产品原型，调整前后台结构并与开发确认需求。');
+        emitted.multi = true;
+      }
+      return;
+    }
+    if (bookingIndexes.includes(idx)) {
+      if (!emitted.booking) {
+        result.push('完成餐厅预约与套餐模块原型设计，理顺预约、改约和取消流程。');
+        emitted.booking = true;
+      }
+      return;
+    }
+    if (mobileIndexes.includes(idx)) {
+      if (!emitted.mobile) {
+        result.push('新增商家移动端包间预约后台原型，适配手机端快捷确认场景。');
+        emitted.mobile = true;
+      }
+      return;
+    }
+    if (mealIndexes.includes(idx)) {
+      if (!emitted.meal) {
+        result.push('完善套餐餐品管理及分类后台原型，覆盖录入、分类维护和上下架等功能。');
+        emitted.meal = true;
+      }
+      return;
+    }
+    result.push(item);
+  });
+  return result;
+}
+
+function enforcePolishQualityGate(items) {
+  let current = Array.isArray(items) ? items.slice() : [];
+
+  for (let pass = 0; pass < 3; pass++) {
+    const before = current.join('\n');
+    current = splitAccidentallyMergedPolishItems(current)
+      .map((item) => {
+        let text = cleanPolishItem(item);
+        text = text.replace(/(，补充页面流程与业务逻辑){2,}/g, '，补充页面流程与业务逻辑');
+        return cleanPolishItem(text);
+      })
+      .filter(Boolean);
+    if (current.join('\n') === before) break;
+  }
+
+  const result = [];
+  current.forEach((item) => {
+    const clean = cleanPolishItem(item);
+    if (!clean) return;
+    if (clean.length > 55) {
+      const split = splitAccidentallyMergedPolishItems([clean]);
+      if (split.length > 1) {
+        split.forEach((part) => {
+          const fixed = cleanPolishItem(part);
+          if (fixed) result.push(fixed);
+        });
+        return;
+      }
+    }
+    result.push(clean);
+  });
+
+  let merged = mergeEtcApplicationItems(result);
+  merged = mergeWebOnlineOptimizationItems(merged);
+  merged = mergeSupplierChainPlanningItems(merged);
+  merged = mergeHospitalityPrototypeItems(merged);
+  merged = mergeUiRefactorFamilies(merged);
+  merged = mergeOnlineVersionItems(merged);
+  merged = mergeDigitalEvidenceItems(merged).map((item) => cleanPolishItem(item)).filter(Boolean);
+
+  const seen = new Set();
+  return merged.filter((item) => {
+    if (seen.has(item)) return false;
+    seen.add(item);
+    return true;
+  });
+}
+
+function condenseLongPolishItems(items, mode) {
+  const source = Array.isArray(items) ? items.filter(Boolean) : [];
+  if (source.length < 6 && mode !== 'concise') return source;
+
+  const groups = [
+    {
+      key: 'tollGate',
+      keywords: ['卡口记录查询', '卡口汇总月报', '卡口记录汇总', '卡口数据汇总', '卡口'],
+      summary: '新增卡口记录查询、卡口汇总月报和卡口记录汇总页面，完成相关接口路由与查询功能开发。'
+    },
+    {
+      key: 'serviceArea',
+      keywords: ['服务区查询时间', 'API配置', 'API 配置', '服务区查询模块', '服务区查询'],
+      summary: '重构服务区查询时间页面与API配置，优化服务区查询模块结构。'
+    },
+    {
+      key: 'rsu',
+      keywords: ['RSU天线流量明细', 'RSU天线流量月报', 'RSU天线', '天线流量明细', '天线流量月报'],
+      summary: '新增RSU天线流量明细查询与月报页面，完成明细查询和月报统计功能开发。'
+    },
+    {
+      key: 'codeStyle',
+      keywords: ['引号和逗号', '代码风格', '代码格式', '代码规范'],
+      summary: '统一调整项目代码引号和逗号格式，规范部分代码风格。'
+    },
+    {
+      key: 'energyVehicle',
+      keywords: ['新能源车统计', '新能源车', '新能源'],
+      summary: '新增新能源车统计页面及相关接口，完成新能源车统计功能开发。'
+    },
+    {
+      key: 'vehicleRate',
+      keywords: ['入口车型率', '车型率'],
+      summary: '新增月度和日度入口车型率查询页面，完成入口车型率统计功能开发。'
+    },
+    {
+      key: 'sectionFlow',
+      keywords: ['断面汇总', '断面年度', '断面流量', '断面日均', '断面日流量', '断面'],
+      summary: '新增断面流量相关统计页面，覆盖月度汇总、年度汇总、日均流量和排名查询。'
+    },
+    {
+      key: 'recognition',
+      keywords: ['车牌识别率', '识别率'],
+      summary: '新增车牌识别率统计页面，完成识别率查询与统计功能开发。'
+    },
+    {
+      key: 'cargoRatio',
+      keywords: ['客货比'],
+      summary: '新增客货比查询页面，完成客货比统计功能开发。'
+    },
+    {
+      key: 'serviceRate',
+      keywords: ['服务有效率'],
+      summary: '新增服务有效率统计页面，完成服务有效率查询功能开发。'
+    },
+    {
+      key: 'warning',
+      keywords: ['历史预警'],
+      summary: '新增历史预警信息页面，完成预警数据查询功能开发。'
+    }
+  ];
+
+  const used = new Set();
+  const matched = new Map();
+  source.forEach((item, idx) => {
+    for (const group of groups) {
+      if (group.keywords.some((kw) => item.includes(kw))) {
+        if (!matched.has(group.key)) matched.set(group.key, []);
+        matched.get(group.key).push(idx);
+        break;
+      }
+    }
+  });
+
+  groups.forEach((group) => {
+    const indexes = matched.get(group.key) || [];
+    if (indexes.length >= 2) {
+      indexes.forEach((idx) => used.add(idx));
+    }
+  });
+
+  if (used.size === 0) return source;
+
+  const result = [];
+  const emitted = new Set();
+  source.forEach((item, idx) => {
+    let owner = null;
+    for (const group of groups) {
+      const indexes = matched.get(group.key) || [];
+      if (indexes.includes(idx) && indexes.length >= 2) {
+        owner = group;
+        break;
+      }
+    }
+    if (owner) {
+      if (!emitted.has(owner.key)) {
+        result.push(owner.summary);
+        emitted.add(owner.key);
+      }
+      return;
+    }
+    result.push(item);
+  });
+
+  return result.map((item) => cleanPolishItem(item)).filter(Boolean);
+}
+
+function removeProjectNameFromItems(items, projectNames) {
+  return items.map((item) => {
+    let cleaned = String(item || '').trim();
+    projectNames.forEach((name) => {
+      if (!name) return;
+      const escaped = String(name).replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
+      cleaned = cleaned.replace(new RegExp(`^${escaped}[\\s,，、：:（(]*`, 'g'), '').trim();
+      cleaned = cleaned.replace(new RegExp(`^(完成|修复|优化|开发|梳理|搭建|统一|接入|迭代|整合|补齐|完善|调整|补充|新增|处理)\\s*${escaped}\\s*(的|相关)?`, 'g'), '$1').trim();
+    });
+    return cleaned;
+  });
+}
+
+function restoreDroppedCriticalItems(rawItems, items) {
+  const rawText = (rawItems || []).map((item) => String(item || '')).join('\n');
+  const result = Array.isArray(items) ? items.slice() : [];
+
+  const ensureItem = (pattern, output) => {
+    if (!pattern.test(rawText)) return;
+    const object = output.replace(/^[完成调整优化修复规范处理]+/, '').replace(/[。！？]$/g, '');
+    if (result.some((item) => item.includes(object) || item.includes(output.replace(/[。！？]$/g, '')))) return;
+    result.unshift(output);
+  };
+
+  ensureItem(/智慧能源后台页面调整/, '调整智慧能源后台页面，完善页面展示与配置逻辑。');
+  return result;
+}
+
+function finalizePolishItems(rawItems, mode, projectNames = new Set()) {
+  const expandedSource = [];
+  normalizeStructuredSubtopicItems(rawItems || []).forEach((item) => {
+    splitCompoundPolishItem(item).forEach((part) => expandedSource.push(part));
+  });
+
+  let items = formatOutput(expandedSource, mode)
+    .map((item) => expandAmbiguousPolishItem(item))
+    .map((item) => cleanPolishItem(item))
+    .filter(Boolean);
+
+  items = removeProjectNameFromItems(items, projectNames);
+  if (mode !== 'concise') {
+    items = items.map((item) => cleanPolishItem(expandShortContent(item, mode))).filter(Boolean);
+  }
+  items = mergeRelatedPolishItems(items);
+  items = mergeBrokenItems(items).map((item) => cleanPolishItem(item)).filter(Boolean);
+  items = splitAccidentallyMergedPolishItems(items);
+  items = condenseLongPolishItems(items, mode);
+  items = enforcePolishQualityGate(items);
+  items = restoreDroppedCriticalItems(rawItems, items);
+
+  const seen = new Set();
+  const deduped = [];
+  items.forEach((item) => {
+    if (!seen.has(item)) {
+      seen.add(item);
+      deduped.push(item);
     }
   });
   return deduped;
@@ -867,12 +2008,13 @@ async function polishWeeklyReport(reportData, mode = null) {
 【核心规则——严格遵守】
 1. 按主题聚合归纳：结构/措辞高度重复的多条同类条目（如多条都是"供应商合同管理"相关），合并为 1-2 条归纳性描述。合并后仍保留所有业务名称。
 2. 主题不同的条目保持独立，不得合并。
-3. 不得把一条内容拆成多条！一条内容就是 items 数组中的一个字符串。
-4. 每条内容以动词开头（新增/优化/完善/修复/统一/实现/调整/补充/修改/增强/抽象/梳理/搭建/接入/迭代/整合/补齐/打通/上线/发布/删除/替换/重构/重写/支持/提供/引入/解决/处理/兼容/适配等），使用完整句子。
-5. 保留所有业务名称和关键词（合同、供应商、档案、谈判、合作意向、Hook、el-link、附件、预览、模板、配送、条款等全部保留）。
-6. 严禁出现标点错乱的句子！不得出现"提，升"、"表。单"、"整性与稳定性"、"载反馈"等断句残片。
-7. 不输出编号（1. 2. 3. 等），编号由调用方添加。
-8. 严禁在 items 的每条内容里重复项目名称（如"智慧经营项目"、"一站式项目"等），项目名称只在 projectName 字段中出现。
+3. 一条输入中如果包含多个独立事项，应按业务对象拆成多条；例如"附近优化:...，Web首页:..."、多项 ETC 页面/接口/本地模拟/联调，不得强行合并。
+4. 同一业务对象的重复短句可以合并；例如多条"收费政策"或多条"车辆绑定/绑卡 UI 重构"可归纳为一条。
+5. 每条内容以动词开头（完成/新增/优化/完善/修复/统一/实现/调整/补充/修改/增强/抽象/梳理/搭建/接入/迭代/整合/补齐/打通/上线/发布/删除/替换/重构/重写/支持/提供/引入/解决/处理/兼容/适配等），使用完整句子。
+6. 保留所有业务名称和关键词（合同、供应商、档案、谈判、合作意向、Hook、el-link、附件、预览、模板、配送、条款等全部保留）。
+7. 严禁出现标点错乱的句子！不得出现"提，升"、"表。单"、"整性与稳定性"、"载反馈"等断句残片。
+8. 不输出编号（1. 2. 3. 等），编号由调用方添加。
+9. 严禁在 items 的每条内容里重复项目名称（如"智慧经营项目"、"一站式项目"等），项目名称只在 projectName 字段中出现。
 
 【项目命名规范（如出现以下名称请统一）】
 ${projectNameStandardText}
@@ -961,29 +2103,15 @@ ${JSON.stringify(reportData, null, 2)}
       }
     }
     if (project.items && Array.isArray(project.items)) {
-      project.items = formatOutput(project.items, autoMode);
-      project.items = project.items.map((item) => {
-        if (!item) return item;
-        let cleaned = item;
-        allProjectNames.forEach((name) => {
-          if (!name) return;
-          const patterns = [
-            new RegExp(`^${name}[\s,，、：:]*`, 'g'),
-            new RegExp(name + '[\s,，、：:（(（]*(相关)?', 'g')
-          ];
-          cleaned = cleaned.replace(patterns[0], '').trim();
-          cleaned = cleaned.replace(/^(完成|修复|优化|开发|梳理|搭建|统一|接入|迭代|整合|补齐|完善|调整|补充|新增|处理)\s*(智慧经营项目|一站式项目|智慧服务区系统|全站智能监测大屏|智慧服务区流量管理系统)\s*(的|相关)?/, '$1').trim();
-        });
-        return cleaned;
-      })
-      .filter((item) => item && item.trim())
-      // 拓写模式下：对过于简短的内容进行适当扩展
-      .map((item) => autoMode !== 'concise' ? expandShortContent(item, autoMode) : item);
+      project.items = finalizePolishItems(project.items, autoMode, allProjectNames);
       const matchedInput = (reportData.projects || []).find((inp) => {
         if (project.originalIndex !== undefined && project.originalIndex !== null && inp.originalIndex === project.originalIndex) return true;
         if (inp.projectName === project.projectName) return true;
         return false;
       });
+      if (matchedInput && Array.isArray(matchedInput.items)) {
+        project.items = restoreDroppedCriticalItems(matchedInput.items, project.items);
+      }
       const expectedCount = matchedInput && Array.isArray(matchedInput.items) ? matchedInput.items.length : project.items.length;
       if (project.items.length < expectedCount) {
         const needsSplit = project.items.some((t) => String(t).includes('；') || String(t).includes(';'));
@@ -1000,7 +2128,10 @@ ${JSON.stringify(reportData, null, 2)}
               splitList.push(text);
             }
           });
-          project.items = formatOutput(splitList, autoMode);
+          project.items = finalizePolishItems(splitList, autoMode, allProjectNames);
+          if (matchedInput && Array.isArray(matchedInput.items)) {
+            project.items = restoreDroppedCriticalItems(matchedInput.items, project.items);
+          }
         }
       }
     } else {
@@ -1035,6 +2166,15 @@ function expandShortContent(text, mode) {
   ];
 
   const cleaned = text.replace(/[。，、\s]+$/, '');
+  if (/原型、原型评审会相关工作，补充页面流程与业务逻辑/.test(cleaned) || /原型设计，参与原型评审会/.test(cleaned)) {
+    return ensureEndPeriod(cleaned);
+  }
+  if (/供应商/.test(cleaned) && /(列表|页面|字段|状态|筛选|附件|品牌|合作信息|档案|合同|谈判|合作意向)/.test(cleaned)) {
+    return ensureEndPeriod(cleaned);
+  }
+  if (/(原型设计，梳理页面流程|页面重构，调整页面结构|视觉与交互规范，保持页面风格|页面细节调整，补充交互逻辑)/.test(cleaned)) {
+    return ensureEndPeriod(cleaned);
+  }
 
   for (const template of expansionTemplates) {
     if (template.pattern.test(cleaned)) {
@@ -1043,6 +2183,9 @@ function expandShortContent(text, mode) {
   }
 
   if (text.length < 20) {
+    if (/(页面|接口|UI|Web|小程序|体积|联调|模拟|弹窗|详情页|实名认证|电子签约|签约流程)/i.test(cleaned)) {
+      return ensureEndPeriod(cleaned);
+    }
     const verbMap = {
       '整理': '整理相关资料与文档',
       '设计': '设计相关方案与原型',
@@ -1354,20 +2497,30 @@ function buildFallbackOutput(reportData, mode) {
   for (let i = 0; i < inputProjects.length; i++) {
     const p = inputProjects[i];
     const rawItems = p.items || [];
-    const cleanedItems = rawItems.map(item => cleanSingle(item)).filter(item => item && item.trim() && item !== '。');
+    const projectNames = new Set([p.projectName, p.name]);
+    if (p.projectName) {
+      for (const [keyword, standardName] of Object.entries(PROJECT_NAME_STANDARD)) {
+        if (p.projectName.includes(keyword)) projectNames.add(standardName);
+      }
+    }
+    const cleanedItems = finalizePolishItems(rawItems, mode, projectNames)
+      .map(item => cleanSingle(item))
+      .filter(item => item && item.trim() && item !== '。');
     const seen = new Set();
     const deduped = [];
     cleanedItems.forEach((it) => {
       if (!seen.has(it)) { seen.add(it); deduped.push(it); }
     });
     let finalItems = deduped;
-    if (mode === 'concise' || deduped.length >= 6) {
+    if (mode === 'concise') {
       finalItems = conciseByTheme(deduped);
     }
     // 拓写模式下：对过于简短的内容进行适当扩展
     if (mode !== 'concise') {
       finalItems = finalItems.map(item => expandShortContent(item, mode));
     }
+    finalItems = finalizePolishItems(finalItems, mode, projectNames);
+    finalItems = restoreDroppedCriticalItems(rawItems, finalItems);
     projects.push({
       projectName: p.projectName || p.name || '未命名项目',
       originalIndex: p.originalIndex !== undefined ? p.originalIndex : i,
@@ -1388,6 +2541,16 @@ function normalizeContentLine(line) {
 }
 
 function localStandardizeSummary(summaryData) {
+  const currentText = summaryData && typeof summaryData.currentText === 'string'
+    ? summaryData.currentText.trim()
+    : '';
+  if (currentText) {
+    return {
+      checkReport: '已按当前编辑器内容统一排版、编号、标点与用词。',
+      standardizedText: standardizeCurrentEditorText(currentText)
+    };
+  }
+
   const lines = [];
   const projects = (summaryData && summaryData.projects) ? summaryData.projects : [];
 
@@ -1436,6 +2599,226 @@ function localStandardizeSummary(summaryData) {
     checkReport: '已按本地规则统一排版、标点与用词。',
     standardizedText: standardizedText
   };
+}
+
+function isEditorChromeLine(line) {
+  const text = String(line || '').trim();
+  if (!text) return true;
+  if (/^[\p{Emoji_Presentation}\p{Extended_Pictographic}\s]+$/u.test(text)) return true;
+  if (/^Copyright\s*©/i.test(text)) return true;
+  if (/^\d+\s*\/\s*\d+\s*人已提交$/.test(text)) return true;
+  if (/^项目工作周报[（(].*[）)]$/.test(text)) return true;
+  if (/^(logo|周报管理系统|xHui Studio|我的周报|写周报|项目管理|我的|团队管理|周报汇总|报表分析|工作周：|提交情况：|AI 工具栏：|AI工具栏：|周报标题：|请选择|查看详情)$/.test(text)) return true;
+  // 页面顶部登录用户名通常会以孤立短行混入编辑器内容。
+  if (/^[\u4e00-\u9fa5]{2,3}$/.test(text) && !/(端|部|组|版|项目|系统|平台|产品|设计|商城|管理|后台|小程序|Web|Android|iOS)/i.test(text)) return true;
+  return false;
+}
+
+function isFileArtifactLine(line) {
+  const text = String(line || '').trim();
+  if (!text) return true;
+  if (/\.(zip|rar|7z|png|jpe?g|gif|svg|webp|psd|sketch|fig|apk|ipa|xlsx?|docx?|pdf)\b/i.test(text)) return true;
+  if (/^(交付|附件|文件|压缩包|切图包|资源包).*(版|包|文件)[。.]?$/.test(text)) return true;
+  return false;
+}
+
+function normalizeStandardizeTitle(text) {
+  let title = stripNumberingPrefix(text)
+    .replace(/[【】]/g, '')
+    .replace(/[。！？；;,.，、\s]+$/g, '')
+    .trim();
+  title = title
+    .replace(/^小序（数转版）$/, '小程序（数转版）')
+    .replace(/^小序$/, '小程序');
+  for (const [keyword, standardName] of Object.entries(PROJECT_NAME_STANDARD)) {
+    if (title.includes(keyword)) return standardName;
+  }
+  return title;
+}
+
+function normalizeStandardizeItem(text) {
+  let content = stripNumberingPrefix(text);
+  content = content
+    .replace(/[。！？]\s*\/+$/g, '。')
+    .replace(/\/+$/g, '')
+    .replace(/完成首页模块优化与迭代相关工作，?\s*补充页面流程与业务逻辑，?/g, '优化首页模块，')
+    .replace(/完成详情页UI重构专项相关工作，?\s*补充页面流程与业务逻辑/g, '完成详情页UI重构')
+    .replace(/完成路径规划沿途查询改为多选相关工作，?\s*补充页面流程与业务逻辑/g, '调整路径规划沿途查询为多选')
+    .replace(/完成高速路况列表去掉相关工作，?\s*补充页面流程与业务逻辑，?\s*高速路况删除/g, '删除高速路况')
+    .replace(/完成高速路况天气图例改为浅色相关工作，?\s*补充页面流程与业务逻辑，?/g, '调整高速路况天气图例为浅色，')
+    .replace(/完成高速路况图层中去掉“封闭”图层/g, '移除高速路况“封闭”图层')
+    .replace(/完成高速路况地图默认打开天气图层相关工作，?\s*补充页面流程与业务逻辑，?/g, '默认打开高速路况天气图层，')
+    .replace(/完成点击气泡点弹框展示相关工作，?\s*补充页面流程与业务逻辑，?/g, '完善气泡点弹框展示，')
+    .replace(/完成地图可下拉全屏相关工作，?\s*补充页面流程与业务逻辑，?/g, '支持地图下拉全屏，')
+    .replace(/完成配合各版本测试相关工作，?\s*补充页面流程与业务逻辑，?/g, '配合各版本测试，')
+    .replace(/完成展示，提升谈判记录链路完整性相关工作，?\s*补充页面流程与业务逻辑，?/g, '完善谈判记录链路，')
+    .replace(/提升谈判资料展示准确性与稳定性相关工作，?\s*补充页面流程与业务逻辑/g, '提升谈判资料展示准确性与稳定性')
+    .replace(/相关工作，?\s*补充页面流程与业务逻辑/g, '')
+    .replace(/补充页面流程与业务逻辑/g, '')
+    .replace(/完成首页整体UI的优化工作，?提升页面的视觉体验/g, '优化首页整体UI')
+    .replace(/完成政策页面重构根据/g, '根据')
+    .replace(/路径规划规划的所有路径/g, '路径规划所有路径')
+    .replace(/高速路况中的事件列表/g, '高速路况事件列表')
+    .replace(/单校验/g, '表单校验');
+  content = normalizeContentLine(content);
+  content = fixPunctuationArtifacts(content);
+  content = cleanPolishItem(content);
+  content = content
+    .replace(/完成完成/g, '完成')
+    .replace(/完成详情页页面重构/g, '完成详情页UI重构')
+    .replace(/事件列表高速路况事件列表/g, '高速路况事件列表')
+    .replace(/表表单/g, '表单');
+  return content;
+}
+
+function finalCleanStandardizedItem(text) {
+  return String(text || '')
+    .replace(/完成完成/g, '完成')
+    .replace(/完成详情页页面重构/g, '完成详情页UI重构')
+    .replace(/事件列表高速路况事件列表/g, '高速路况事件列表')
+    .replace(/表表单/g, '表单')
+    .trim();
+}
+
+function standardizeCurrentEditorText(currentText) {
+  const rawLines = String(currentText || '').split('\n');
+  const projects = [];
+  let currentProject = null;
+  let currentCategory = null;
+
+  const ensureProject = () => {
+    if (!currentProject) {
+      currentProject = { name: '一站式项目', categories: [] };
+      projects.push(currentProject);
+    }
+    return currentProject;
+  };
+
+  const ensureCategory = () => {
+    ensureProject();
+    if (!currentCategory) {
+      currentCategory = { name: '内容', items: [] };
+      currentProject.categories.push(currentCategory);
+    }
+    return currentCategory;
+  };
+
+  const pushProject = (name) => {
+    const title = normalizeStandardizeTitle(name);
+    if (!title) return;
+    currentProject = { name: title, categories: [] };
+    projects.push(currentProject);
+    currentCategory = null;
+  };
+
+  const pushCategory = (name) => {
+    const title = normalizeStandardizeTitle(name);
+    if (!title) return;
+    ensureProject();
+    currentCategory = { name: title, items: [] };
+    currentProject.categories.push(currentCategory);
+  };
+
+  const shouldJoinPrevious = (raw, text, normalized, hasNumber) => {
+    if (hasNumber) return false;
+    if (!currentCategory || currentCategory.items.length === 0) return false;
+    const previous = currentCategory.items[currentCategory.items.length - 1] || '';
+    if (/[，、；：,;:]$/.test(previous)) return true;
+    if (/^(补充|并|同时|以及|覆盖|统一上传|完成首页整体|提升页面|修正原有|根据|优化|减少|支持)/.test(text)) return true;
+    if (!/^(完成|新增|优化|完善|修复|统一|实现|调整|更新|补充|修改|增强|梳理|搭建|接入|迭代|整合|补齐|打通|上线|发布|识别|统计|汇总|迁移|删除|替换|重构|支持|提供|引入|解决|处理|兼容|适配|提升|改进|配合|推进|开发|默认|移除)/.test(normalized)) {
+      return raw.length - raw.trimStart().length > 0;
+    }
+    return false;
+  };
+
+  const pushItem = (raw, text, hasNumber = false) => {
+    if (isFileArtifactLine(text)) return;
+    const item = normalizeStandardizeItem(text);
+    if (!item || isGarbageLine(item) || isFileArtifactLine(item)) return;
+    const category = ensureCategory();
+    if (shouldJoinPrevious(raw, text, item, hasNumber)) {
+      const idx = category.items.length - 1;
+      const joined = normalizeStandardizeItem(category.items[idx].replace(/[。！？]$/g, '') + '，' + stripNumberingPrefix(text));
+      if (joined) category.items[idx] = joined;
+      return;
+    }
+    category.items.push(item);
+  };
+
+  rawLines.forEach((rawLine) => {
+    const raw = String(rawLine || '');
+    let trimmed = raw.trim();
+    if (!trimmed) return;
+    trimmed = trimmed
+      .replace(/^[\p{Emoji_Presentation}\p{Extended_Pictographic}\s]+/u, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!trimmed || isEditorChromeLine(trimmed) || isGarbageLine(trimmed)) return;
+
+    const indentLen = raw.length - raw.trimStart().length;
+    const hasNumber = /^\d+\s*[.、．,，:：;；\s]/.test(trimmed);
+    const noNumber = stripNumberingPrefix(trimmed);
+    const titleCandidate = normalizeStandardizeTitle(noNumber);
+    const actionLike = /^(完成|新增|优化|完善|修复|统一|实现|调整|更新|补充|修改|增强|梳理|搭建|接入|迭代|整合|补齐|打通|上线|发布|识别|统计|汇总|迁移|删除|替换|重构|支持|提供|引入|解决|处理|兼容|适配|提升|改进|配合|推进|开发|默认|移除)/.test(noNumber);
+    const hasSentenceEnd = /[。！？]$/.test(trimmed);
+    const titleLike = !hasNumber && !actionLike && !hasSentenceEnd && isTitleLikeLine(titleCandidate);
+
+    if (titleLike && /项目$|系统$|平台$/.test(titleCandidate) && indentLen < 2) {
+      pushProject(titleCandidate);
+      return;
+    }
+
+    if (titleLike && titleCandidate.length <= 30 && !/[，,。；;]/.test(titleCandidate)) {
+      pushCategory(titleCandidate);
+      return;
+    }
+
+    pushItem(raw, trimmed, hasNumber);
+  });
+
+  const lines = [];
+  projects.forEach((project) => {
+    const categories = project.categories
+      .map((category) => ({
+        name: category.name,
+        items: enforcePolishQualityGate(category.items.map((item) => normalizeStandardizeItem(item)).filter(Boolean))
+          .map((item) => finalCleanStandardizedItem(item))
+          .filter(Boolean)
+      }))
+      .filter((category) => category.items.length > 0);
+    if (categories.length === 0) return;
+    if (lines.length) lines.push('');
+    lines.push(project.name);
+    lines.push('');
+    categories.forEach((category) => {
+      lines.push('  ' + category.name);
+      category.items.forEach((item, index) => {
+        lines.push('    ' + (index + 1) + '. ' + item);
+      });
+      lines.push('');
+    });
+  });
+
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function ensureStandardizeResult(result, summaryData) {
+  const currentText = summaryData && typeof summaryData.currentText === 'string'
+    ? summaryData.currentText.trim()
+    : '';
+  if (!result || typeof result !== 'object') {
+    return {
+      checkReport: '已返回当前编辑内容。',
+      standardizedText: currentText
+    };
+  }
+  if (typeof result.standardizedText !== 'string' || !result.standardizedText.trim()) {
+    result.standardizedText = currentText;
+  }
+  if (typeof result.checkReport !== 'string' || !result.checkReport.trim()) {
+    result.checkReport = result.standardizedText ? '已按本地规则处理。' : '暂无可处理内容。';
+  }
+  return result;
 }
 
 function localCheckErrors(content) {
@@ -1642,30 +3025,51 @@ function localCheckErrors(content) {
 
 function localDeAI(content) {
   if (!content) return '';
-  let text = String(content);
-  
-  text = removeForbiddenWords(text);
-  text = removeFluffAndSubjective(text);
-  text = normalizePunctuation(text);
-  
   const fluffFragments = ['不断', '持续', '进一步', '全面', '有效', '稳步', '积极', '着力', '切实', '深入'];
-  fluffFragments.forEach((f) => {
-    text = text.replace(new RegExp(f + '[ \\t]*，', 'g'), '，').replace(new RegExp('，[ \\t]*' + f, 'g'), '，');
-  });
-  text = text.replace(/[， \t]*，[， \t]*/g, '，').replace(/^[，。、 \t]+/, '').replace(/[，、 \t]+$/g, '');
-  
-  const lines = text.split('\n').map((line) => {
+
+  const lines = String(content).split('\n').map((line) => {
+    const indent = line.match(/^\s*/)[0] || '';
     const trimmed = line.trim();
     if (!trimmed) return line;
-    return fixPunctuationArtifacts(ensureEndPeriod(trimmed));
+
+    const isNumberedItem = /^\d+[.、]\s*/.test(trimmed);
+    const isIndentedItem = indent.length >= 4;
+    const isHeading = !isNumberedItem && indent.length < 4 && !/[。！？]$/.test(trimmed);
+
+    if (isHeading) {
+      return indent + stripNumberingPrefix(trimmed).replace(/[。！？；：,，、\s]+$/, '').trim();
+    }
+
+    let contentOnly = stripNumberingPrefix(trimmed);
+    contentOnly = removeForbiddenWords(contentOnly);
+    contentOnly = removeFluffAndSubjective(contentOnly);
+    contentOnly = normalizePunctuation(contentOnly);
+    fluffFragments.forEach((f) => {
+      contentOnly = contentOnly
+        .replace(new RegExp(f + '[ \\t]*，', 'g'), '，')
+        .replace(new RegExp('，[ \\t]*' + f, 'g'), '，');
+    });
+    contentOnly = contentOnly
+      .replace(/[， \t]*，[， \t]*/g, '，')
+      .replace(/^[，。、 \t]+/, '')
+      .replace(/[，、 \t]+$/g, '');
+    contentOnly = fixPunctuationArtifacts(ensureEndPeriod(contentOnly));
+    if (isNumberedItem) {
+      const num = trimmed.match(/^(\d+[.、])\s*/)[1].replace('、', '.');
+      return indent + num + ' ' + contentOnly;
+    }
+    if (isIndentedItem) {
+      return indent + contentOnly;
+    }
+    return indent + contentOnly;
   });
-  
-  text = lines.join('\n');
-  
+
+  let text = lines.join('\n');
+
   if (!text.includes('\n')) {
     text = restoreLineBreaks(text);
   }
-  
+
   return text.trim();
 }
 
@@ -1705,6 +3109,17 @@ function restoreLineBreaks(text) {
 }
 
 async function standardizeSummary(summaryData) {
+  const currentText = summaryData && typeof summaryData.currentText === 'string'
+    ? summaryData.currentText.trim()
+    : '';
+  if (currentText) {
+    return ensureStandardizeResult(localStandardizeSummary(summaryData), summaryData);
+  }
+
+  if (!USE_REMOTE_SUMMARY_AI) {
+    return ensureStandardizeResult(localStandardizeSummary(summaryData), summaryData);
+  }
+
   let aiFailed = false;
   let result = '';
   try {
@@ -1747,31 +3162,36 @@ ${JSON.stringify(summaryData, null, 2)}
       { role: 'user', content: prompt }
     ];
 
-    result = await callAI(messages);
+    result = await callAI(messages, 0, SUMMARY_TOOL_TIMEOUT_MS);
 
     try {
       const parsed = JSON.parse(result);
       if (parsed && (parsed.checkReport || parsed.standardizedText)) {
-        return parsed;
+        return ensureStandardizeResult(parsed, summaryData);
       }
     } catch (_) {}
 
     try {
       const jsonMatch = result.match(/\{[\s\S]*\}/);
       if (jsonMatch) {
-        return JSON.parse(jsonMatch[0]);
+        return ensureStandardizeResult(JSON.parse(jsonMatch[0]), summaryData);
       }
     } catch (_) {}
 
     aiFailed = true;
   } catch (e) {
+    console.warn('AI standardize timeout/fallback:', e.message || e);
     aiFailed = true;
   }
 
-  return localStandardizeSummary(summaryData);
+  return ensureStandardizeResult(localStandardizeSummary(summaryData), summaryData);
 }
 
 async function checkErrors(content) {
+  if (!USE_REMOTE_SUMMARY_AI) {
+    return localCheckErrors(content);
+  }
+
   try {
     const forbiddenWordText = FORBIDDEN_WORDS
       .map((w) => `${w} → ${FORBIDDEN_WORD_REPLACEMENTS[w]}`)
@@ -1817,7 +3237,7 @@ ${content}
       { role: 'user', content: prompt }
     ];
 
-    const result = await callAI(messages);
+    const result = await callAI(messages, 0, SUMMARY_TOOL_TIMEOUT_MS);
 
     function postProcessAIResult(parsed) {
       if (parsed && parsed.standardizedText && typeof parsed.standardizedText === 'string') {
@@ -1852,11 +3272,16 @@ ${content}
 
     return localCheckErrors(content);
   } catch (e) {
+    console.warn('AI check timeout/fallback:', e.message || e);
     return localCheckErrors(content);
   }
 }
 
 async function deAI(content) {
+  if (!USE_REMOTE_SUMMARY_AI) {
+    return localDeAI(content);
+  }
+
   try {
     const forbiddenWordText = FORBIDDEN_WORDS
       .map((w) => `${w} → ${FORBIDDEN_WORD_REPLACEMENTS[w]}`)
@@ -1891,12 +3316,13 @@ ${content}
       { role: 'user', content: prompt }
     ];
 
-    const result = await callAI(messages);
+    const result = await callAI(messages, 0, SUMMARY_TOOL_TIMEOUT_MS);
     if (result && result.trim()) {
       return localDeAI(result);
     }
     return localDeAI(content);
   } catch (e) {
+    console.warn('AI deAI timeout/fallback:', e.message || e);
     return localDeAI(content);
   }
 }
@@ -1990,12 +3416,13 @@ async function polishWeeklyReportStream(reportData, mode, onChunk, signal) {
 【核心规则——严格遵守】
 1. 按主题聚合归纳：结构/措辞高度重复的多条同类条目（如多条都是"供应商合同管理"相关），合并为 1-2 条归纳性描述。合并后仍保留所有业务名称。
 2. 主题不同的条目保持独立，不得合并。
-3. 不得把一条内容拆成多条！一条内容就是 items 数组中的一个字符串。
-4. 每条内容以动词开头（新增/优化/完善/修复/统一/实现/调整/补充/修改/增强/抽象/梳理/搭建/接入/迭代/整合/补齐/打通/上线/发布/删除/替换/重构/重写/支持/提供/引入/解决/处理/兼容/适配等），使用完整句子。
-5. 保留所有业务名称和关键词（合同、供应商、档案、谈判、合作意向、Hook、el-link、附件、预览、模板、配送、条款等全部保留）。
-6. 严禁出现标点错乱的句子！不得出现"提，升"、"表。单"、"整性与稳定性"、"载反馈"等断句残片。
-7. 不输出编号（1. 2. 3. 等），编号由调用方添加。
-8. 严禁在 items 的每条内容里重复项目名称（如"智慧经营项目"、"一站式项目"等），项目名称只在 projectName 字段中出现。
+3. 一条输入中如果包含多个独立事项，应按业务对象拆成多条；例如"附近优化:...，Web首页:..."、多项 ETC 页面/接口/本地模拟/联调，不得强行合并。
+4. 同一业务对象的重复短句可以合并；例如多条"收费政策"或多条"车辆绑定/绑卡 UI 重构"可归纳为一条。
+5. 每条内容以动词开头（完成/新增/优化/完善/修复/统一/实现/调整/补充/修改/增强/抽象/梳理/搭建/接入/迭代/整合/补齐/打通/上线/发布/删除/替换/重构/重写/支持/提供/引入/解决/处理/兼容/适配等），使用完整句子。
+6. 保留所有业务名称和关键词（合同、供应商、档案、谈判、合作意向、Hook、el-link、附件、预览、模板、配送、条款等全部保留）。
+7. 严禁出现标点错乱的句子！不得出现"提，升"、"表。单"、"整性与稳定性"、"载反馈"等断句残片。
+8. 不输出编号（1. 2. 3. 等），编号由调用方添加。
+9. 严禁在 items 的每条内容里重复项目名称（如"智慧经营项目"、"一站式项目"等），项目名称只在 projectName 字段中出现。
 
 【项目命名规范（如出现以下名称请统一）】
 ${projectNameStandardText}
@@ -2072,31 +3499,6 @@ ${JSON.stringify(reportData, null, 2)}
       continue;
     }
 
-    let processedItems = formatOutput(project.items, autoMode)
-      .filter((item) => item && item.trim())
-      .map((item) => {
-        let cleaned = item;
-        allProjectNames.forEach((name) => {
-          if (!name) return;
-          const escaped = name.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
-          cleaned = cleaned.replace(new RegExp(`^${escaped}[\\s,，、：:（(]*`, 'g'), '').trim();
-          cleaned = cleaned.replace(new RegExp(`^(完成|修复|优化|开发|梳理|搭建|统一|接入|迭代|整合|补齐|完善|调整|补充|新增|处理)\\s*${escaped}\\s*(的|相关)?`, 'g'), '$1').trim();
-        });
-        return cleaned;
-      })
-      .filter((item) => item && item.trim())
-      .map((item) => ensureEndPeriod(item));
-
-    // 拓写模式下：对过于简短的内容进行适当扩展
-    if (autoMode !== 'concise') {
-      processedItems = processedItems.map(item => expandShortContent(item, autoMode));
-    }
-
-    // 关键修复：合并被错误拆分的残缺片段（如"整性与稳定性"、"Hook"、"el-link"等）
-    processedItems = mergeBrokenItems(processedItems);
-    // 二次修复标点
-    processedItems = processedItems.map((item) => fixPunctuationArtifacts(item));
-
     let projectName = project.projectName;
     if (projectName && typeof projectName === 'string') {
       for (const [keyword, standardName] of Object.entries(PROJECT_NAME_STANDARD)) {
@@ -2114,6 +3516,17 @@ ${JSON.stringify(reportData, null, 2)}
       originalIndex = inputIndexMap.get(project.projectName);
     } else {
       originalIndex = pIdx;
+    }
+
+    const matchedInput = (reportData.projects || []).find((inp, idx) => {
+      const key = inp.originalIndex !== undefined ? inp.originalIndex : idx;
+      if (key === originalIndex) return true;
+      if (inp.projectName === project.projectName || inp.projectName === projectName) return true;
+      return false;
+    });
+    let processedItems = finalizePolishItems(project.items, autoMode, allProjectNames);
+    if (matchedInput && Array.isArray(matchedInput.items)) {
+      processedItems = restoreDroppedCriticalItems(matchedInput.items, processedItems);
     }
 
     result.projects.push({ projectName, items: processedItems, originalIndex });

@@ -37,25 +37,37 @@ function buildTree(projects) {
   return roots;
 }
 
+function normalizeProjectName(name) {
+  return typeof name === 'string' ? name.trim() : '';
+}
+
+function isSameId(a, b) {
+  return String(a) === String(b);
+}
+
 async function createProject(req, res) {
   try {
-    const { name, parent_id } = req.body;
+    const { parent_id } = req.body;
+    const name = normalizeProjectName(req.body.name);
     const userId = req.user.id;
     const userIsAdmin = req.user.is_admin === 1;
 
     if (!name) {
       return res.status(400).json({ error: '请输入项目名称' });
     }
+    if (name.length > 100) {
+      return res.status(400).json({ error: '项目名称最长为100个字符' });
+    }
 
     if (parent_id) {
-      const parent = db.prepare('SELECT id, parent_id, created_by FROM projects WHERE id = ?').get(parent_id);
+      const parent = db.prepare('SELECT id, parent_id, created_by FROM projects WHERE id = ? AND is_active = 1').get(parent_id);
       if (!parent) {
         return res.status(400).json({ error: '父项目不存在' });
       }
       if (parent.parent_id) {
         return res.status(400).json({ error: '项目层级最多支持两级' });
       }
-      if (!userIsAdmin && parent.created_by !== userId) {
+      if (!userIsAdmin && !isSameId(parent.created_by, userId)) {
         return res.status(403).json({ error: '无权限在该项目下添加子项目' });
       }
     }
@@ -73,12 +85,13 @@ async function createProject(req, res) {
       VALUES (?, ?, ?)
     `);
 
-    const result = insert.run(name, parent_id || null, userId);
+    const finalParentId = parent_id ? Number(parent_id) : null;
+    const result = insert.run(name, finalParentId, userId);
 
     res.status(201).json({
       id: result.lastInsertRowid,
       name,
-      parent_id: parent_id || null,
+      parent_id: finalParentId,
       created_by: userId
     });
   } catch (error) {
@@ -89,17 +102,24 @@ async function createProject(req, res) {
 async function updateProject(req, res) {
   try {
     const { id } = req.params;
-    const { name } = req.body;
+    const name = normalizeProjectName(req.body.name);
     const userId = req.user.id;
     const userIsAdmin = req.user.is_admin === 1;
 
-    const project = db.prepare('SELECT id, created_by FROM projects WHERE id = ?').get(id);
+    const project = db.prepare('SELECT id, created_by FROM projects WHERE id = ? AND is_active = 1').get(id);
     if (!project) {
       return res.status(404).json({ error: '项目不存在' });
     }
 
-    if (!userIsAdmin && project.created_by !== userId) {
+    if (!userIsAdmin && !isSameId(project.created_by, userId)) {
       return res.status(403).json({ error: '无权限修改该项目' });
+    }
+
+    if (!name) {
+      return res.status(400).json({ error: '请输入项目名称' });
+    }
+    if (name.length > 100) {
+      return res.status(400).json({ error: '项目名称最长为100个字符' });
     }
 
     const existing = db.prepare(`
@@ -125,16 +145,23 @@ async function deleteProject(req, res) {
     const userId = req.user.id;
     const userIsAdmin = req.user.is_admin === 1;
 
-    const project = db.prepare('SELECT id, created_by FROM projects WHERE id = ?').get(id);
+    const project = db.prepare('SELECT id, created_by FROM projects WHERE id = ? AND is_active = 1').get(id);
     if (!project) {
       return res.status(404).json({ error: '项目不存在' });
     }
 
-    if (!userIsAdmin && project.created_by !== userId) {
+    if (!userIsAdmin && !isSameId(project.created_by, userId)) {
       return res.status(403).json({ error: '无权限删除该项目' });
     }
 
-    const childProjects = db.prepare('SELECT id, name FROM projects WHERE parent_id = ?').all(id);
+    const childProjects = db.prepare('SELECT id, name, created_by FROM projects WHERE parent_id = ? AND is_active = 1').all(id);
+    if (!userIsAdmin) {
+      const foreignChild = childProjects.find(child => !isSameId(child.created_by, userId));
+      if (foreignChild) {
+        return res.status(403).json({ error: `无权限删除子项目"${foreignChild.name}"` });
+      }
+    }
+
     const projectIdsToCheck = [id, ...childProjects.map(p => p.id)];
 
     const referencedProject = db.prepare(`

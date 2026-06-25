@@ -144,116 +144,117 @@ ${docParts.join('\n')}
 }
 
 async function generatePDFDocument(summaryData) {
-  const puppeteer = require('puppeteer');
-  
-  try {
-    const titleText = '项目工作周报(' + (summaryData.weekStart || '') + '-' + (summaryData.weekEnd || '') + ')';
-    
-    let htmlContent = `
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="UTF-8">
-  <style>
-    @font-face {
-      font-family: 'PingFang SC';
-      src: local('PingFang SC'), local('Microsoft YaHei'), local('SimHei');
-    }
-    body {
-      font-family: 'PingFang SC', 'Microsoft YaHei', 'SimHei', sans-serif;
-      font-size: 12px;
-      line-height: 1.8;
-      color: #333;
-    }
-    .title {
-      font-size: 18px;
-      font-weight: bold;
-      text-align: center;
-      margin-bottom: 20px;
-      padding-bottom: 15px;
-      border-bottom: 2px solid #333;
-    }
-    .project {
-      font-size: 14px;
-      font-weight: bold;
-      margin-top: 20px;
-      margin-bottom: 12px;
-      color: #222;
-    }
-    .section {
-      font-size: 12px;
-      font-weight: bold;
-      margin-top: 12px;
-      margin-bottom: 6px;
-      color: #444;
-    }
-    .item {
-      font-size: 11px;
-      margin-left: 24px;
-      margin-bottom: 5px;
-      text-align: justify;
-      color: #555;
-    }
-  </style>
-</head>
-<body>
-  <div class="title">${escapeHtml(titleText)}</div>`;
-
-    summaryData.projects.forEach((project) => {
-      htmlContent += `<div class="project">【${escapeHtml(stripTrailingPunctuation(project.name))}】</div>`;
-      
-      const sections = project.items || project.categories || [];
-      sections.forEach((section, idx) => {
-        htmlContent += `<div class="section">${idx + 1}. ${escapeHtml(stripTrailingPunctuation(section.name))}</div>`;
-        
-        (section.items || []).forEach((item, itemIdx) => {
-          let cleanContent = stripNumberingPrefix(String(item.content || ''));
-          if (cleanContent && !cleanContent.endsWith('。') && !cleanContent.endsWith('！') && !cleanContent.endsWith('？')) {
-            cleanContent += '。';
-          }
-          htmlContent += `<div class="item">${itemIdx + 1}. ${escapeHtml(cleanContent)}</div>`;
-        });
+  return new Promise((resolve, reject) => {
+    try {
+      const chunks = [];
+      const doc = new PDFDocument({
+        size: 'A4',
+        margin: 48,
+        bufferPages: true,
+        info: {
+          Title: '项目工作周报',
+          Creator: 'Weekly Report System'
+        }
       });
-    });
 
-    htmlContent += `
-</body>
-</html>`;
+      doc.on('data', chunk => chunks.push(chunk));
+      doc.on('end', () => resolve(Buffer.concat(chunks)));
+      doc.on('error', reject);
 
-    const browser = await puppeteer.launch({
-      headless: 'new',
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-gpu',
-        '--disable-dev-shm-usage',
-        '--font-render-hinting=none',
-        '--disable-features=VizDisplayCompositor'
-      ],
-      timeout: 30000
-    });
-    
-    const page = await browser.newPage();
-    await page.setContent(htmlContent, { waitUntil: 'domcontentloaded', timeout: 10000 });
-    
-    const pdfBuffer = await page.pdf({
-      format: 'A4',
-      margin: {
-        top: '20mm',
-        bottom: '20mm',
-        left: '15mm',
-        right: '15mm'
-      },
-      printBackground: true
-    });
-    
-    await browser.close();
-    
-    return pdfBuffer;
-  } catch (error) {
-    console.error('generatePDFDocument error:', error);
-    throw error;
-  }
+      const fontPath = path.join(__dirname, '..', '..', 'fonts', 'SourceHanSansSC.ttf');
+      if (fs.existsSync(fontPath)) {
+        doc.registerFont('SourceHanSansSC', fontPath);
+        doc.font('SourceHanSansSC');
+      }
+
+      const titleText = '项目工作周报(' + (summaryData.weekStart || '') + '-' + (summaryData.weekEnd || '') + ')';
+      const pageWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right;
+
+      function drawBoldText(text, options = {}, offset = 0.35) {
+        const x = options.x ?? doc.x;
+        const y = options.y ?? doc.y;
+        const textOptions = { ...options };
+        delete textOptions.x;
+        delete textOptions.y;
+
+        doc.text(text, x, y, textOptions);
+        const endY = doc.y;
+        doc.text(text, x + offset, y, textOptions);
+        doc.y = endY;
+        return doc;
+      }
+
+      doc.fontSize(18).fillColor('#111');
+      drawBoldText(titleText, {
+        x: doc.page.margins.left,
+        y: doc.y,
+        width: pageWidth,
+        align: 'center'
+      }, 0.45).moveDown(0.6);
+
+      doc
+        .moveTo(doc.page.margins.left, doc.y)
+        .lineTo(doc.page.width - doc.page.margins.right, doc.y)
+        .strokeColor('#333')
+        .lineWidth(1)
+        .stroke()
+        .moveDown(1);
+
+      const projects = Array.isArray(summaryData.projects) ? summaryData.projects : [];
+      if (projects.length === 0) {
+        doc.fontSize(12).fillColor('#666').text('暂无可导出的周报内容。');
+      }
+
+      projects.forEach((project) => {
+        const projectName = stripTrailingPunctuation(project.name || project.projectName || '未命名项目');
+        doc.fontSize(15).fillColor('#111');
+        drawBoldText(projectName, {
+          x: doc.page.margins.left,
+          y: doc.y,
+          width: pageWidth,
+          continued: false
+        }, 0.4).moveDown(0.4);
+
+        const sections = Array.isArray(project.items) ? project.items : (Array.isArray(project.categories) ? project.categories : []);
+        sections.forEach((section, idx) => {
+          const sectionName = stripTrailingPunctuation(section.name || section.category || '内容');
+          doc.fontSize(12).fillColor('#222');
+          drawBoldText(`${idx + 1}. ${sectionName}`, {
+            x: doc.page.margins.left,
+            y: doc.y,
+            width: pageWidth,
+            indent: 12
+          }, 0.35).moveDown(0.2);
+
+          const items = Array.isArray(section.items) ? section.items : [];
+          items.forEach((item, itemIdx) => {
+            let cleanContent = typeof item === 'string' ? item : String(item.content || '');
+            cleanContent = stripNumberingPrefix(cleanContent).replace(/[。？！；：，,;\s]+$/, '').trim();
+            if (cleanContent) cleanContent += '。';
+            if (!cleanContent) return;
+            doc
+              .fontSize(11)
+              .fillColor('#444')
+              .text(`${itemIdx + 1}. ${cleanContent}`, {
+                width: pageWidth - 36,
+                indent: 24,
+                lineGap: 4
+              })
+              .moveDown(0.15);
+          });
+
+          doc.moveDown(0.2);
+        });
+
+        doc.moveDown(0.7);
+      });
+
+      doc.end();
+    } catch (error) {
+      console.error('generatePDFDocument error:', error);
+      reject(error);
+    }
+  });
 }
 
 module.exports = {

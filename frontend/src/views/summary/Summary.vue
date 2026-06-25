@@ -307,7 +307,7 @@ function toggleDetail() {
 }
 
 async function standardizeReport() {
-  if (!summary.value.projects || summary.value.projects.length === 0) {
+  if (!reportContent.value.trim()) {
     ElMessage.warning('暂无内容可处理');
     return;
   }

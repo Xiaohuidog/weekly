@@ -9,6 +9,25 @@ function textToProjects(text) {
   let currentProject = null;
   let currentCategory = null;
 
+  const knownProjectNames = [
+    '一站式项目',
+    '智慧经营项目',
+    '智慧服务区系统',
+    '智慧服务区流量管理系统',
+    '全站智能监测大屏',
+    '收费站收费软件'
+  ];
+  const knownCategoryNames = [
+    '产品设计',
+    '小程序（数转版）',
+    '小程序（在线版）',
+    'Web 端',
+    'Android/iOS端',
+    '管理后台',
+    '海丝商城',
+    '内容'
+  ];
+
   function stripNumbering(str) {
     return String(str || '')
       .replace(/^\s*(?:[\(（]\d+[\)\）]|\d+(?:[.、,]\d+)*[.、,]?)\s+/, '')
@@ -21,6 +40,24 @@ function textToProjects(text) {
     return String(str || '').replace(/[。？！；：,;:\s]+$/, '').trim();
   }
 
+  function isKnownProject(str) {
+    return knownProjectNames.includes(stripTrailingPunctuation(stripNumbering(str)));
+  }
+
+  function isKnownCategory(str) {
+    return knownCategoryNames.includes(stripTrailingPunctuation(stripNumbering(str)));
+  }
+
+  function looksLikeContent(str) {
+    const clean = stripTrailingPunctuation(stripNumbering(str));
+    if (!clean) return false;
+    if (/^\d+[.、]\s*/.test(str)) return true;
+    if (/[，；、：]/.test(clean)) return true;
+    if (clean.length >= 18) return true;
+    if (/^(完成|修复|优化|调整|新增|对接|梳理|完善|处理|测试|发布|开发|设计|重构|支持|实现|排查|解决)/.test(clean)) return true;
+    return false;
+  }
+
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
     const trimmed = rawLine.trim();
@@ -31,7 +68,7 @@ function textToProjects(text) {
       indent++;
     }
 
-    if (indent >= 4) {
+    if (indent >= 4 || (currentCategory && looksLikeContent(trimmed) && !isKnownProject(trimmed) && !isKnownCategory(trimmed))) {
       if (!currentCategory) {
         if (!currentProject) {
           currentProject = { name: '其他', items: [] };
@@ -41,7 +78,7 @@ function textToProjects(text) {
         currentProject.items.push(currentCategory);
       }
       currentCategory.items.push({ content: stripNumbering(trimmed) });
-    } else if (indent >= 1) {
+    } else if (indent >= 1 || (currentProject && isKnownCategory(trimmed))) {
       if (!currentProject) {
         currentProject = { name: '其他', items: [] };
         projects.push(currentProject);

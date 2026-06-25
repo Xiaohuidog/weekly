@@ -362,8 +362,9 @@ async function polishReport() {
  }
  });
  polishedContent.value = polishedText.trim();
- const avgLen = originalContent.value.length / (reportData.projects.reduce((sum, p) => sum + p.items.length, 0) || 1);
- currentModeText.value = avgLen < 30 ? '智能拓写' : avgLen > 80 ? '智能精简' : '智能优化';
+ const itemCount = reportData.projects.reduce((sum, p) => sum + p.items.length, 0) || 1;
+ const avgLen = originalContent.value.length / itemCount;
+ currentModeText.value = itemCount >= 6 || avgLen > 80 ? '智能精简' : avgLen < 30 ? '智能拓写' : '智能优化';
  } else {
  ElMessage.warning('AI 返回内容格式异常，请重试');
  }
