@@ -2802,6 +2802,220 @@ function standardizeCurrentEditorText(currentText) {
   return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+function parseStructuredSummaryText(text) {
+  const normalized = standardizeCurrentEditorText(text);
+  const projects = [];
+  let currentProject = null;
+  let currentCategory = null;
+
+  const ensureProject = () => {
+    if (!currentProject) {
+      currentProject = { name: '一站式项目', categories: [] };
+      projects.push(currentProject);
+    }
+    return currentProject;
+  };
+
+  const ensureCategory = () => {
+    ensureProject();
+    if (!currentCategory) {
+      currentCategory = { name: '内容', items: [] };
+      currentProject.categories.push(currentCategory);
+    }
+    return currentCategory;
+  };
+
+  String(normalized || '').split('\n').forEach((line) => {
+    const raw = String(line || '');
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const indent = raw.length - raw.trimStart().length;
+    if (indent === 0) {
+      currentProject = { name: normalizeStandardizeTitle(trimmed), categories: [] };
+      projects.push(currentProject);
+      currentCategory = null;
+      return;
+    }
+    if (indent <= 2 && !/^\d+\.\s/.test(trimmed)) {
+      ensureProject();
+      currentCategory = { name: normalizeStandardizeTitle(trimmed), items: [] };
+      currentProject.categories.push(currentCategory);
+      return;
+    }
+    const item = normalizeStandardizeItem(trimmed);
+    if (item) ensureCategory().items.push(item);
+  });
+
+  return projects
+    .map((project) => ({
+      name: project.name,
+      categories: project.categories
+        .map((category) => ({
+          name: category.name,
+          items: category.items.filter(Boolean)
+        }))
+        .filter((category) => category.items.length > 0)
+    }))
+    .filter((project) => project.categories.length > 0);
+}
+
+function extractSummaryObject(item) {
+  let text = stripNumberingPrefix(item)
+    .replace(/[。！？]+$/g, '')
+    .replace(/^(完成|调整|优化|重构|开发|梳理|接入|修复|完善|新增|测试|支持|配合)/, '')
+    .trim();
+  text = text
+    .replace(/相关页面?/g, '')
+    .replace(/相关工作/g, '')
+    .replace(/功能(调整|优化|开发).*$/g, '')
+    .replace(/样式(优化|调整).*$/g, '')
+    .replace(/页面(重构|调整|优化|展示|样式|UI|ui).*$/i, '')
+    .replace(/页(重构|调整|优化|展示|样式|UI|ui).*$/i, '')
+    .replace(/原型(设计|调整|梳理).*$/, '')
+    .replace(/需求(原型|设计|梳理).*$/, '需求')
+    .replace(/流程与业务逻辑.*$/, '')
+    .replace(/，.*$/, '')
+    .replace(/\s+/g, '');
+  return text
+    .replace(/详情$/, '详情页')
+    .replace(/等$/g, '')
+    .replace(/[。！？；;，,、：:]+$/g, '')
+    .trim();
+}
+
+function uniqueShortNames(names) {
+  const result = [];
+  const seen = new Set();
+  names.forEach((name) => {
+    String(name || '')
+      .split(/[、，,]|和/g)
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .forEach((part) => {
+        const clean = part.replace(/等$/g, '').trim();
+        if (!clean || clean.length > 24 || seen.has(clean)) return;
+        seen.add(clean);
+        result.push(clean);
+      });
+  });
+  return result;
+}
+
+function joinChineseList(items) {
+  const list = uniqueShortNames(items);
+  if (list.length === 0) return '';
+  if (list.length === 1) return list[0];
+  if (list.length === 2) return list[0] + '和' + list[1];
+  return list.slice(0, -1).join('、') + '和' + list[list.length - 1];
+}
+
+function isIndependentSummaryItem(item) {
+  const text = String(item || '');
+  return /(测试|联调|修复|发布|部署|上线|故障|失败|问题|bug|Bug|BUG|接口|进行中|50%|申办流程中|绑定银行卡|收货地址|设备申请|首页地图功能开发)/.test(text);
+}
+
+function normalizeCollapseItem(item) {
+  let text = normalizeStandardizeItem(item);
+  text = text
+    .replace(/^完成首页地图[。！？]?$/, '完成首页地图功能开发。')
+    .replace(/^完成([^，。！？]{2,18})(调整|优化)[。！？]?$/, '完成$1功能$2。')
+    .replace(/^我的附近-?各个列表页、详情页样式优化，业务调整[。！？]?$/, '优化我的附近列表页与详情页样式，调整相关业务逻辑。');
+  return normalizeStandardizeItem(text);
+}
+
+function getCollapseCluster(item) {
+  const text = String(item || '');
+  if (isIndependentSummaryItem(text)) return '';
+  if (/(车辆绑定|车辆解绑|绑定类型|手机号绑卡|手机号码绑卡|绑卡|解绑银行卡|绑定银行卡)/.test(text)) return 'binding';
+  if (/(发票|开票|票据|卡签补办|解除车牌占用|挂失|ETC激活|数字存证|存证)/i.test(text)) return 'invoiceEtc';
+  if (/(原型|需求|交互逻辑|页面流程|蓝湖|产品设计)/.test(text)) return 'prototype';
+  if (/(我的附近|用户引导|公告栏|个人中心|收藏|路况资讯|列表页|详情页).*(页面|页|功能|调整|优化|样式|展示|业务)/.test(text)) return 'page';
+  if (/(页面重构|页面调整|页面优化|页面展示|UI重构|ui重构|模块展示|布局页面|页面样式)/i.test(text)) return 'page';
+  return '';
+}
+
+function makeCollapsedItem(cluster, items) {
+  const objects = uniqueShortNames(items.map(extractSummaryObject));
+  const objectText = joinChineseList(objects);
+  if (!objectText) return items[0];
+
+  if (cluster === 'binding') {
+    return `完成${objectText}相关页面重构，优化页面展示与操作流程。`;
+  }
+  if (cluster === 'invoiceEtc') {
+    return `完成${objectText}相关流程与页面调整，补充业务逻辑。`;
+  }
+  if (cluster === 'prototype') {
+    return `完成${objectText}相关原型设计与流程梳理，补充页面交互逻辑。`;
+  }
+  if (cluster === 'page') {
+    return `完成${objectText}等功能页面调整与展示优化，补充页面流程与业务逻辑。`;
+  }
+  return items[0];
+}
+
+function collapseCategoryItems(items) {
+  const output = [];
+  const groups = new Map();
+
+  items.forEach((raw) => {
+    const item = normalizeCollapseItem(raw);
+    if (!item) return;
+    const cluster = getCollapseCluster(item);
+    if (!cluster) {
+      output.push({ type: 'item', value: item });
+      return;
+    }
+    if (!groups.has(cluster)) {
+      groups.set(cluster, []);
+      output.push({ type: 'group', value: cluster });
+    }
+    groups.get(cluster).push(item);
+  });
+
+  return output
+    .map((entry) => {
+      if (entry.type === 'item') return entry.value;
+      const groupItems = groups.get(entry.value) || [];
+      if (groupItems.length < 2) return groupItems[0] || '';
+      return makeCollapsedItem(entry.value, groupItems);
+    })
+    .filter(Boolean)
+    .map((item) => finalCleanStandardizedItem(normalizeStandardizeItem(item)));
+}
+
+function renderStructuredSummary(projects) {
+  const lines = [];
+  projects.forEach((project) => {
+    const categories = (project.categories || []).filter((category) => category.items && category.items.length > 0);
+    if (categories.length === 0) return;
+    if (lines.length) lines.push('');
+    lines.push(project.name);
+    lines.push('');
+    categories.forEach((category) => {
+      lines.push('  ' + category.name);
+      category.items.forEach((item, index) => {
+        lines.push('    ' + (index + 1) + '. ' + item);
+      });
+      lines.push('');
+    });
+  });
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function localCollapseSummary(content) {
+  const projects = parseStructuredSummaryText(content);
+  if (projects.length === 0) return String(content || '').trim();
+  const collapsed = projects.map((project) => ({
+    name: project.name,
+    categories: project.categories.map((category) => ({
+      name: category.name,
+      items: collapseCategoryItems(category.items)
+    }))
+  }));
+  return renderStructuredSummary(collapsed);
+}
+
 function ensureStandardizeResult(result, summaryData) {
   const currentText = summaryData && typeof summaryData.currentText === 'string'
     ? summaryData.currentText.trim()
@@ -3548,6 +3762,54 @@ ${content}
   }
 }
 
+async function collapseSummary(content) {
+  const currentText = String(content || '').trim();
+  if (!currentText) return '';
+
+  if (!USE_REMOTE_SUMMARY_AI) {
+    return localCollapseSummary(currentText);
+  }
+
+  try {
+    const prompt = `你是一名专业的周报汇总编辑，负责把多人提交后合并出的冗长周报压缩为更清晰的团队周报。
+
+【任务目标】
+对当前编辑区的周报文本进行“周报折叠”：在保留项目、分类、关键业务信息的前提下，将同类、重复、表达相近的事项合并概述，减少列表长度，提升阅读性。
+
+【核心规则】
+1. 只处理当前编辑区文本，不回读原始汇总数据。
+2. 保护项目名称、一级分类、二级分类等结构标题，不得改写成正文。
+3. 只在同一项目、同一分类内合并事项，禁止跨项目合并。
+4. 合并页面重构、页面展示优化、流程补充、绑定/解绑、发票/开票、ETC、数字存证、原型设计、交互逻辑梳理等同类事项。
+5. 合并后保留关键业务对象、页面范围、动作结果和状态，不得漏掉独立重要事项。
+6. 删除“相关工作，补充页面流程与业务逻辑”等重复万能尾句，改为具体对象概述。
+7. 不得编造新增事实，不得把进行中改为完成。
+8. 独立测试、接口联调、线上修复、发布部署等事项不得被无关概述吞并。
+9. “我的附近列表页/详情页样式优化、用户引导调整、公告栏调整”等短散事项可以合并为“某某功能、某某功能等页面调整”。
+10. “完成首页地图。”这类没结果感短句必须补足为“完成首页地图功能开发。”。
+11. 输出完整周报正文，不添加解释、Markdown 代码块或处理报告。
+
+输入内容：
+${currentText}
+
+请直接返回折叠后的完整周报文本。`.trim();
+
+    const messages = [
+      { role: 'system', content: '你是一名专业的周报汇总编辑。请只返回处理后的完整周报正文。' },
+      { role: 'user', content: prompt }
+    ];
+
+    const result = await callAI(messages, 0, SUMMARY_TOOL_TIMEOUT_MS);
+    if (result && result.trim()) {
+      return standardizeCurrentEditorText(result);
+    }
+    return localCollapseSummary(currentText);
+  } catch (e) {
+    console.warn('AI collapse timeout/fallback:', e.message || e);
+    return localCollapseSummary(currentText);
+  }
+}
+
 async function callAIStream(messages, onChunk, signal, timeout = 120000) {
   const headers = {
     'Authorization': `Bearer ${API_KEY}`,
@@ -3774,5 +4036,6 @@ module.exports = {
   polishWeeklyReportStream,
   standardizeSummary,
   checkErrors,
+  collapseSummary,
   deAI
 };

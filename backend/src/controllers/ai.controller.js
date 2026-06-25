@@ -1,4 +1,4 @@
-const { polishWeeklyReport, polishWeeklyReportStream, standardizeSummary, checkErrors, deAI } = require('../services/ai.service');
+const { polishWeeklyReport, polishWeeklyReportStream, standardizeSummary, checkErrors, collapseSummary, deAI } = require('../services/ai.service');
 
 async function polish(req, res) {
   try {
@@ -141,6 +141,26 @@ async function check(req, res) {
   }
 }
 
+async function collapse(req, res) {
+  try {
+    const { content } = req.body;
+
+    if (!content) {
+      return res.status(400).json({ error: '无效的输入数据' });
+    }
+
+    let result = await collapseSummary(content);
+    if (typeof result !== 'string') {
+      result = String(content || '');
+    }
+
+    res.json({ result });
+  } catch (error) {
+    console.error('AI collapse error:', error);
+    res.status(500).json({ error: '周报折叠失败，请稍后重试' });
+  }
+}
+
 async function removeAI(req, res) {
   try {
     const { content } = req.body;
@@ -166,5 +186,6 @@ module.exports = {
   polishStream,
   standardize,
   check,
+  collapse,
   removeAI
 };

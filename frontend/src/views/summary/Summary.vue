@@ -36,6 +36,7 @@
 
       <div class="toolbar">
         <span>AI 工具栏：</span>
+        <el-button type="warning" @click="collapseReport" :loading="collapsing" style="width: 110px; background-color: #8b5e34; border-color: #8b5e34;">周报折叠</el-button>
         <el-button type="primary" @click="standardizeReport" :loading="standardizing" style="width: 110px;">规范排版</el-button>
         <el-button type="warning" @click="removeAI" :loading="deaiing" style="width: 110px; background-color: #8b5cf6; border-color: #8b5cf6;">去AI味</el-button>
         <el-button type="warning" @click="checkErrors" :loading="checking" style="width: 110px;">全文校对</el-button>
@@ -181,6 +182,7 @@ const summary = ref({
 const showSubmitDetail = ref(false);
 
 const standardizing = ref(false);
+const collapsing = ref(false);
 const checking = ref(false);
 const deaiing = ref(false);
 const deaiDialogVisible = ref(false);
@@ -330,6 +332,34 @@ async function saveCurrentContentBeforeExport() {
 
 function toggleDetail() {
   showSubmitDetail.value = !showSubmitDetail.value;
+}
+
+async function collapseReport() {
+  if (!reportContent.value.trim()) {
+    ElMessage.warning('暂无内容可处理');
+    return;
+  }
+  collapsing.value = true;
+  aiLoadingText.value = '正在智能折叠周报内容，请稍后…';
+  aiLoadingVisible.value = true;
+  try {
+    const response = await aiAPI.collapse({
+      content: reportContent.value
+    });
+    const result = response.data.result;
+    if (result && String(result).trim()) {
+      reportContent.value = String(result).trim();
+      aiProcessedFlag.value = true;
+      ElMessage.success('周报折叠完成');
+    } else {
+      ElMessage.warning('折叠结果为空');
+    }
+  } catch (e) {
+    ElMessage.error('周报折叠失败，请稍后重试');
+  } finally {
+    collapsing.value = false;
+    aiLoadingVisible.value = false;
+  }
 }
 
 async function standardizeReport() {

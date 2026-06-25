@@ -194,6 +194,7 @@ export const aiAPI = {
   },
   standardize: (data) => axiosInstance.post('/ai/standardize', data),
   check: (data) => axiosInstance.post('/ai/check', data),
+  collapse: (data) => axiosInstance.post('/ai/collapse', data),
   deai: (data) => axiosInstance.post('/ai/deai', data)
 };
 
