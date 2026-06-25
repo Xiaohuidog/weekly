@@ -25,20 +25,20 @@
     
     <aside class="sidebar">
       <nav class="sidebar-nav">
-        <router-link v-for="item in menuItems" :key="item.path" :to="item.path" 
-           :class="{ active: currentRoute === item.path }" class="nav-item">
+        <button v-for="item in menuItems" :key="item.path" type="button" 
+           :class="{ active: currentRoute === item.path }" class="nav-item" @click="navigateTo(item.path)">
           <span class="nav-icon">{{ item.icon }}</span>
           <span class="nav-text">{{ item.label }}</span>
-        </router-link>
+        </button>
         
         <template v-if="isAdminUser">
           <div class="nav-divider"></div>
           
-          <router-link v-for="item in adminMenuItems" :key="item.path" :to="item.path" 
-             :class="{ active: currentRoute === item.path }" class="nav-item">
+          <button v-for="item in adminMenuItems" :key="item.path" type="button" 
+             :class="{ active: currentRoute === item.path }" class="nav-item" @click="navigateTo(item.path)">
             <span class="nav-icon">{{ item.icon }}</span>
             <span class="nav-text">{{ item.label }}</span>
-          </router-link>
+          </button>
         </template>
       </nav>
       
@@ -99,6 +99,12 @@ async function handleLogout() {
 
 function goToProfile() {
   router.push('/profile');
+}
+
+function navigateTo(path) {
+  if (route.path !== path) {
+    router.push(path);
+  }
 }
 </script>
 
@@ -184,6 +190,7 @@ function goToProfile() {
   background: #001529;
   padding-top: 16px;
   transition: width 0.3s;
+  z-index: 90;
 }.sidebar-nav {
   display: flex;
   flex-direction: column;
@@ -194,11 +201,16 @@ function goToProfile() {
   display: flex;
   align-items: center;
   gap: 12px;
+  width: 100%;
   padding: 12px 16px;
   color: rgba(255, 255, 255, 0.7);
   text-decoration: none;
+  text-align: left;
+  border: 0;
   border-radius: 4px;
   margin-bottom: 4px;
+  background: transparent;
+  cursor: pointer;
   transition: all 0.2s;
 }
 
