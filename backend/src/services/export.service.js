@@ -113,12 +113,12 @@ function generateWordDocument(summaryData) {
           // 二级项目/分类名 - 加粗，sz=30 (15pt)，outlineLvl=2，带"1. "编号
           docParts.push(`<w:p><w:pPr><w:spacing w:before="300" w:after="120" w:line="288" w:lineRule="auto"/><w:ind w:left="0"/><w:jc w:val="left"/><w:outlineLvl w:val="2"/></w:pPr><w:r><w:rPr><w:rFonts w:hint="eastAsia" w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="等线" w:cs="Arial"/><w:b/><w:sz w:val="30"/></w:rPr><w:t xml:space="preserve">${escapeXml((cIdx + 1) + '. ' + stripTrailingPunctuation(category.name))}</w:t></w:r></w:p>`);
 
-          // 内容项 - 正常，sz=22 (11pt)，不使用悬挂缩进，避免长句第二行内缩影响阅读
+          // 内容项 - 正常，sz=22 (11pt)，轻量悬挂缩进：编号靠左，换行后与正文对齐
           (category.items || []).forEach((item, iIdx) => {
             let cleanContent = stripNumberingPrefix(String(item.content || ''));
             cleanContent = String(cleanContent).replace(/[。？！；：，,;\s]+$/, '').trim();
             if (cleanContent) cleanContent += '。';
-            docParts.push(`<w:p><w:pPr><w:spacing w:before="120" w:after="120" w:line="288" w:lineRule="auto"/><w:ind w:left="0"/><w:jc w:val="left"/></w:pPr><w:r><w:rPr><w:rFonts w:hint="eastAsia" w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="等线" w:cs="Arial"/><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">${escapeXml((iIdx + 1) + '. ' + cleanContent)}</w:t></w:r></w:p>`);
+            docParts.push(`<w:p><w:pPr><w:spacing w:before="120" w:after="120" w:line="288" w:lineRule="auto"/><w:ind w:left="425" w:hanging="255"/><w:jc w:val="left"/></w:pPr><w:r><w:rPr><w:rFonts w:hint="eastAsia" w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="等线" w:cs="Arial"/><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">${escapeXml((iIdx + 1) + '. ' + cleanContent)}</w:t></w:r></w:p>`);
           });
         });
       });
