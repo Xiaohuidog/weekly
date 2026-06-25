@@ -68,7 +68,6 @@ const menuItems = [
   { path: '/', label: '我的周报', icon: '📄' },
   { path: '/report/write', label: '写周报', icon: '📝' },
   { path: '/projects', label: '项目管理', icon: '📁' },
-  { path: '/profile', label: '我的', icon: '👤' },
 ];
 
 const adminMenuItems = [
