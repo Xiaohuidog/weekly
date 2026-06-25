@@ -3087,6 +3087,22 @@ function applyCheckQualityGate(text, sourceIssues = []) {
   const output = [];
   let contentCounter = 0;
   let previousEmpty = false;
+  const actionLinePattern = /^(完成|新增|优化|完善|修复|统一|实现|调整|更新|补充|修改|增强|梳理|搭建|接入|迭代|整合|补齐|打通|上线|发布|识别|统计|汇总|迁移|删除|替换|重构|支持|提供|引入|解决|处理|兼容|适配|提升|改进|配合|推进|开发|默认|移除)/;
+  const continuationFragmentPattern = /^(总、|年度汇总|月度汇总|日均流量|排名查询|以及|并|同时|其中|覆盖|包含)/;
+  const incompleteEndPattern = /(月度汇|年度汇|日均流|排名查|页面流|业务逻|接口路|查询功|统计功|页面展|相关接|用户信|客户信|支付信)$/;
+
+  const tryMergeWithPrevious = (contentOnly, location) => {
+    if (output.length === 0) return false;
+    if (!continuationFragmentPattern.test(contentOnly)) return false;
+    const lastIndex = output.length - 1;
+    const previous = output[lastIndex];
+    const previousBody = stripNumberingPrefix(previous.trim()).replace(/[。！？]$/g, '');
+    if (!incompleteEndPattern.test(previousBody)) return false;
+    const mergedBody = fixPunctuationArtifacts(ensureEndPeriod(previousBody + contentOnly));
+    output[lastIndex] = previous.replace(/(\d+\.\s).+$/, '$1' + mergedBody);
+    addIssue('复检质量门-断词合并', location, contentOnly, '合并到上一条');
+    return true;
+  };
   const rawLines = String(text || '').split('\n');
 
   for (let idx = 0; idx < rawLines.length; idx++) {
@@ -3121,7 +3137,9 @@ function applyCheckQualityGate(text, sourceIssues = []) {
 
     const hasDirtyPrefix = /^\d+\s*[、,，:：;；]\s*/.test(trimmed) || /^\d+\s*\.\s*[,，、]\s*/.test(trimmed);
     const normalizedBody = stripNumberingPrefix(trimmed);
-    const looksLikeTitle = !/^\d+\s*[.、．,，\s]/.test(trimmed) && isTitleLikeLine(normalizedBody);
+    const isNumberedLine = /^\d+\s*[.、．,，\s]/.test(trimmed);
+    const isActionLine = actionLinePattern.test(normalizedBody);
+    const looksLikeTitle = !isNumberedLine && !isActionLine && isTitleLikeLine(normalizedBody);
 
     if (looksLikeTitle) {
       const title = cleanTitleLine(normalizedBody, location);
@@ -3136,6 +3154,11 @@ function applyCheckQualityGate(text, sourceIssues = []) {
     let contentOnly = normalizedBody;
     if (hasDirtyPrefix) {
       addIssue('复检质量门-编号格式', location, trimmed.match(/^\d+\s*[^\s\u4e00-\u9fa5A-Za-z0-9]*/)?.[0] || '脏编号', '改为"数字. "格式');
+    }
+
+    if (tryMergeWithPrevious(contentOnly, location)) {
+      previousEmpty = false;
+      continue;
     }
 
     contentOnly = removeFluffAndSubjective(contentOnly);
