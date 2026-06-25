@@ -170,6 +170,25 @@ async function generatePDFDocument(summaryData) {
       const titleText = '项目工作周报(' + (summaryData.weekStart || '') + '-' + (summaryData.weekEnd || '') + ')';
       const pageWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right;
 
+      function pageBottom() {
+        return doc.page.height - doc.page.margins.bottom;
+      }
+
+      function ensureSpace(requiredHeight) {
+        const usableHeight = doc.page.height - doc.page.margins.top - doc.page.margins.bottom;
+        const required = Math.min(requiredHeight, usableHeight);
+        if (doc.y + required > pageBottom() && doc.y > doc.page.margins.top + 4) {
+          doc.addPage();
+        }
+      }
+
+      function cleanItemContent(item) {
+        let cleanContent = typeof item === 'string' ? item : String(item.content || '');
+        cleanContent = stripNumberingPrefix(cleanContent).replace(/[。？！；：，,;\s]+$/, '').trim();
+        if (cleanContent) cleanContent += '。';
+        return cleanContent;
+      }
+
       function drawBoldText(text, options = {}, offset = 0.35) {
         const x = options.x ?? doc.x;
         const y = options.y ?? doc.y;
@@ -189,15 +208,21 @@ async function generatePDFDocument(summaryData) {
         const numberWidth = 20;
         const gap = 4;
         const contentX = baseX + numberWidth + gap;
-        const y = doc.y;
         const contentWidth = pageWidth - 44;
 
         doc.fontSize(11).fillColor('#444');
-        doc.text(numberText, baseX, y, {
+        const contentHeight = doc.heightOfString(contentText, {
+          width: contentWidth,
+          lineGap: 4
+        });
+        ensureSpace(contentHeight + 8);
+
+        const startY = doc.y;
+        doc.text(numberText, baseX, startY, {
           width: numberWidth,
           lineBreak: false
         });
-        doc.text(contentText, contentX, y, {
+        doc.text(contentText, contentX, startY, {
           width: contentWidth,
           lineGap: 4
         });
@@ -228,6 +253,7 @@ async function generatePDFDocument(summaryData) {
       projects.forEach((project) => {
         const projectName = stripTrailingPunctuation(project.name || project.projectName || '未命名项目');
         doc.fontSize(15).fillColor('#111');
+        ensureSpace(58);
         drawBoldText(projectName, {
           x: doc.page.margins.left,
           y: doc.y,
@@ -238,7 +264,15 @@ async function generatePDFDocument(summaryData) {
         const sections = Array.isArray(project.items) ? project.items : (Array.isArray(project.categories) ? project.categories : []);
         sections.forEach((section, idx) => {
           const sectionName = stripTrailingPunctuation(section.name || section.category || '内容');
+          const items = (Array.isArray(section.items) ? section.items : [])
+            .map(cleanItemContent)
+            .filter(Boolean);
+
           doc.fontSize(12).fillColor('#222');
+          const firstItemHeight = items[0]
+            ? doc.heightOfString(items[0], { width: pageWidth - 44, lineGap: 4 })
+            : 0;
+          ensureSpace(34 + Math.min(firstItemHeight, 72));
           drawBoldText(`${idx + 1}. ${sectionName}`, {
             x: doc.page.margins.left,
             y: doc.y,
@@ -246,12 +280,7 @@ async function generatePDFDocument(summaryData) {
             indent: 12
           }, 0.35).moveDown(0.2);
 
-          const items = Array.isArray(section.items) ? section.items : [];
-          items.forEach((item, itemIdx) => {
-            let cleanContent = typeof item === 'string' ? item : String(item.content || '');
-            cleanContent = stripNumberingPrefix(cleanContent).replace(/[。？！；：，,;\s]+$/, '').trim();
-            if (cleanContent) cleanContent += '。';
-            if (!cleanContent) return;
+          items.forEach((cleanContent, itemIdx) => {
             drawNumberedText(`${itemIdx + 1}.`, cleanContent);
           });
 
