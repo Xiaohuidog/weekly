@@ -3088,8 +3088,24 @@ function applyCheckQualityGate(text, sourceIssues = []) {
   let contentCounter = 0;
   let previousEmpty = false;
   const actionLinePattern = /^(完成|新增|优化|完善|修复|统一|实现|调整|更新|补充|修改|增强|梳理|搭建|接入|迭代|整合|补齐|打通|上线|发布|识别|统计|汇总|迁移|删除|替换|重构|支持|提供|引入|解决|处理|兼容|适配|提升|改进|配合|推进|开发|默认|移除)/;
-  const continuationFragmentPattern = /^(总、|年度汇总|月度汇总|日均流量|排名查询|以及|并|同时|其中|覆盖|包含)/;
-  const incompleteEndPattern = /(月度汇|年度汇|日均流|排名查|页面流|业务逻|接口路|查询功|统计功|页面展|相关接|用户信|客户信|支付信)$/;
+  const continuationFragmentPattern = /^(总、|年度汇总|月度汇总|日均流量|排名查询|以及|并|同时|其中|覆盖|包含|包间|套餐|订单|预定|预约|服务区|应用icon|车辆|客户|支付|进度|ETC网点|加油站|收费站|充电站)/;
+  const incompleteEndPattern = /(月度汇|年度汇|日均流|排名查|页面流|业务逻|接口路|查询功|统计功|页面展|相关接|用户信|客户信|支付信|服务区选取页)$/;
+  const invalidPhrasePattern = /(吃屎的?|傻逼|操你妈|他妈的|滚蛋|去死|废物)/g;
+
+  const hasUnclosedBracket = (value) => {
+    const textValue = String(value || '');
+    const pairs = [
+      ['（', '）'],
+      ['(', ')'],
+      ['【', '】'],
+      ['《', '》']
+    ];
+    return pairs.some(([open, close]) => {
+      const openCount = (textValue.match(new RegExp(open.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []).length;
+      const closeCount = (textValue.match(new RegExp(close.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []).length;
+      return openCount > closeCount;
+    });
+  };
 
   const tryMergeWithPrevious = (contentOnly, location) => {
     if (output.length === 0) return false;
@@ -3097,8 +3113,11 @@ function applyCheckQualityGate(text, sourceIssues = []) {
     const lastIndex = output.length - 1;
     const previous = output[lastIndex];
     const previousBody = stripNumberingPrefix(previous.trim()).replace(/[。！？]$/g, '');
-    if (!incompleteEndPattern.test(previousBody)) return false;
-    const mergedBody = fixPunctuationArtifacts(ensureEndPeriod(previousBody + contentOnly));
+    if (!incompleteEndPattern.test(previousBody) && !hasUnclosedBracket(previousBody)) return false;
+    const connector = hasUnclosedBracket(previousBody)
+      ? (/[（(【《，、；：]$/.test(previousBody) ? '' : '、')
+      : (/[，、；：]$/.test(previousBody) ? '' : '，');
+    const mergedBody = fixPunctuationArtifacts(ensureEndPeriod(previousBody + connector + contentOnly));
     output[lastIndex] = previous.replace(/(\d+\.\s).+$/, '$1' + mergedBody);
     addIssue('复检质量门-断词合并', location, contentOnly, '合并到上一条');
     return true;
@@ -3125,9 +3144,11 @@ function applyCheckQualityGate(text, sourceIssues = []) {
       .replace(/(^|。)\s*表。/g, '$1')
       .replace(/，\s*提。/g, '。')
       .replace(/完成升/g, '提升')
+      .replace(invalidPhrasePattern, '')
       .replace(/\[敏感词\]/g, '')
       .replace(/（敏感词）/g, '')
       .replace(/\(敏感词\)/g, '')
+      .replace(/[\/\\]+(?=[。！？,.!?]*$)/g, '')
       .trim();
 
     if (!trimmed || isGarbageLine(trimmed)) {
@@ -3165,9 +3186,11 @@ function applyCheckQualityGate(text, sourceIssues = []) {
     contentOnly = removeForbiddenWords(contentOnly);
     contentOnly = normalizePunctuation(contentOnly);
     contentOnly = contentOnly
+      .replace(invalidPhrasePattern, '')
       .replace(/；\s*数据展示/g, '与数据展示')
       .replace(/；\s*页面展示/g, '与页面展示')
       .replace(/；\s*接口联调/g, '与接口联调')
+      .replace(/[\/\\]+(?=[。！？,.!?]*$)/g, '')
       .replace(/[，、；：,.!?;:]+$/g, '')
       .replace(/[。！？]\s*打包[。！？]?$/g, '。')
       .replace(/\s*打包[。！？]?$/g, '')
