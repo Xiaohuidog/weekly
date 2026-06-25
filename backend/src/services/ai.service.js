@@ -3230,7 +3230,10 @@ function applyCheckQualityGate(text, sourceIssues = []) {
   while (output.length && output[output.length - 1].trim() === '') output.pop();
 
   return {
-    text: output.join('\n').replace(/\n{3,}/g, '\n\n').trim(),
+    text: output.join('\n')
+      .replace(/\n[ \t]*\n(?=\s*\d+\.\s)/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim(),
     issues
   };
 }
