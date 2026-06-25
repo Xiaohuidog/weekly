@@ -184,6 +184,26 @@ async function generatePDFDocument(summaryData) {
         return doc;
       }
 
+      function drawNumberedText(numberText, contentText) {
+        const baseX = doc.page.margins.left + 22;
+        const numberWidth = 20;
+        const gap = 4;
+        const contentX = baseX + numberWidth + gap;
+        const y = doc.y;
+        const contentWidth = pageWidth - 44;
+
+        doc.fontSize(11).fillColor('#444');
+        doc.text(numberText, baseX, y, {
+          width: numberWidth,
+          lineBreak: false
+        });
+        doc.text(contentText, contentX, y, {
+          width: contentWidth,
+          lineGap: 4
+        });
+        doc.moveDown(0.15);
+      }
+
       doc.fontSize(18).fillColor('#111');
       drawBoldText(titleText, {
         x: doc.page.margins.left,
@@ -232,15 +252,7 @@ async function generatePDFDocument(summaryData) {
             cleanContent = stripNumberingPrefix(cleanContent).replace(/[。？！；：，,;\s]+$/, '').trim();
             if (cleanContent) cleanContent += '。';
             if (!cleanContent) return;
-            doc
-              .fontSize(11)
-              .fillColor('#444')
-              .text(`${itemIdx + 1}. ${cleanContent}`, {
-                width: pageWidth - 36,
-                indent: 24,
-                lineGap: 4
-              })
-              .moveDown(0.15);
+            drawNumberedText(`${itemIdx + 1}.`, cleanContent);
           });
 
           doc.moveDown(0.2);
