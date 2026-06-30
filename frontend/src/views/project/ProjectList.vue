@@ -52,7 +52,7 @@
 import { ref, computed, markRaw, onMounted } from 'vue';
 import { Plus } from '@element-plus/icons-vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { projectAPI } from '../../api';
+import { projectAPI, isAuthError } from '../../api';
 import { isAdmin, getUser } from '../../utils/auth';
 
 const componentMap = {
@@ -104,6 +104,7 @@ async function loadProjects() {
     projects.value = response.data.projects;
     projectTree.value = response.data.projects;
   } catch (e) {
+    if (isAuthError(e)) return;
     ElMessage.error('加载项目列表失败');
   }
 }

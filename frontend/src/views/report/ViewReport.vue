@@ -48,7 +48,7 @@ import { ref, markRaw, onMounted } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { ArrowLeft } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
-import { reportAPI } from '../../api';
+import { reportAPI, isAuthError } from '../../api';
 
 const router = useRouter();
 const route = useRoute();
@@ -136,6 +136,7 @@ async function loadReport() {
     report.value = response.data.report;
     hierarchicalItems.value = buildHierarchy(response.data.items);
   } catch (e) {
+    if (isAuthError(e)) return;
     ElMessage.error('加载周报失败');
     router.push('/');
   }

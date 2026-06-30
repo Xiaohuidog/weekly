@@ -165,7 +165,7 @@ import { ref, computed, markRaw, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { Plus, Document, Loading, Delete } from '@element-plus/icons-vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { reportAPI, projectAPI, aiAPI } from '../../api';
+import { reportAPI, projectAPI, aiAPI, isAuthError } from '../../api';
 import { getWeekOptions, getWeekRange, formatDateFull } from '../../utils/week';
 
 const router = useRouter();
@@ -227,6 +227,7 @@ async function loadProjects() {
     allProjects.value = flattenProjects(response.data.projects);
   } catch (e) {
     console.error('Failed to load projects:', e);
+    if (isAuthError(e)) return;
     ElMessage.error('加载项目列表失败');
   }
 }
@@ -274,6 +275,7 @@ async function loadReports() {
     checkReminder(myReports);
   } catch (e) {
     console.error('Failed to load reports:', e);
+    if (isAuthError(e)) return;
     ElMessage.error('加载周报失败');
   } finally {
     loading.value = false;

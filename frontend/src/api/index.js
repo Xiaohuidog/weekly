@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { isTokenExpired } from '../utils/auth';
 
 const API_BASE_URL = '/api';
 
@@ -22,6 +23,15 @@ function redirectToLogin() {
   }
 }
 
+export function isAuthError(error) {
+  return !!error?.isAuthError || error?.message === 'AUTH_EXPIRED' || (
+    error?.response && (
+      error.response.status === 401 ||
+      (error.response.status === 403 && error.response.data?.code === 'TOKEN_INVALID')
+    )
+  );
+}
+
 function processQueue(error, token = null) {
   failedQueue.forEach(prom => {
     if (error) {
@@ -37,6 +47,12 @@ axiosInstance.interceptors.request.use(
   config => {
     const token = localStorage.getItem('token');
     if (token) {
+      if (isTokenExpired(token)) {
+        const error = new Error('AUTH_EXPIRED');
+        error.isAuthError = true;
+        redirectToLogin();
+        return Promise.reject(error);
+      }
       config.headers.Authorization = `Bearer ${token}`;
     }
     return config;
@@ -77,6 +93,7 @@ axiosInstance.interceptors.response.use(
         return axiosInstance(originalRequest);
       } catch (refreshError) {
         processQueue(refreshError, null);
+        refreshError.isAuthError = true;
         redirectToLogin();
         return Promise.reject(refreshError);
       } finally {
@@ -91,6 +108,7 @@ axiosInstance.interceptors.response.use(
     );
 
     if (authInvalid) {
+      error.isAuthError = true;
       redirectToLogin();
     }
 
