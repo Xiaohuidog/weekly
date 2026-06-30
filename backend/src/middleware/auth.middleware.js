@@ -39,8 +39,8 @@ function generateToken(user) {
     is_admin: user.is_admin
   };
   
-  const accessToken = jwt.sign(payload, JWT_SECRET, { expiresIn: '1h' });
-  const refreshToken = jwt.sign({ id: user.id }, JWT_SECRET, { expiresIn: '7d' });
+  const accessToken = jwt.sign(payload, JWT_SECRET, { expiresIn: '30d' });
+  const refreshToken = jwt.sign({ id: user.id }, JWT_SECRET, { expiresIn: '30d' });
   
   return { accessToken, refreshToken };
 }

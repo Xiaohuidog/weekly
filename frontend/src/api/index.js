@@ -11,6 +11,17 @@ const axiosInstance = axios.create({
 let isRefreshing = false;
 let failedQueue = [];
 
+function redirectToLogin() {
+  localStorage.removeItem('token');
+  localStorage.removeItem('user');
+
+  const base = import.meta.env.BASE_URL || '/';
+  const loginPath = `${base.replace(/\/$/, '')}/login`;
+  if (window.location.pathname !== loginPath) {
+    window.location.href = loginPath;
+  }
+}
+
 function processQueue(error, token = null) {
   failedQueue.forEach(prom => {
     if (error) {
@@ -39,8 +50,9 @@ axiosInstance.interceptors.response.use(
   response => response,
   async error => {
     const originalRequest = error.config;
+    const requestUrl = originalRequest?.url || '';
     
-    if (error.response && error.response.status === 401 && error.response.data?.code === 'TOKEN_EXPIRED' && !originalRequest._retry) {
+    if (error.response && error.response.status === 401 && error.response.data?.code === 'TOKEN_EXPIRED' && originalRequest && !originalRequest._retry) {
       if (isRefreshing) {
         return new Promise((resolve, reject) => {
           failedQueue.push({ resolve, reject });
@@ -65,19 +77,21 @@ axiosInstance.interceptors.response.use(
         return axiosInstance(originalRequest);
       } catch (refreshError) {
         processQueue(refreshError, null);
-        localStorage.removeItem('token');
-        localStorage.removeItem('user');
-        window.location.href = '/login';
+        redirectToLogin();
         return Promise.reject(refreshError);
       } finally {
         isRefreshing = false;
       }
     }
 
-    if (error.response && error.response.status === 401 && !originalRequest.url.includes('/auth/login')) {
-      localStorage.removeItem('token');
-      localStorage.removeItem('user');
-      window.location.href = '/login';
+    const isAuthRequest = requestUrl.includes('/auth/login') || requestUrl.includes('/auth/refresh');
+    const authInvalid = error.response && (
+      (error.response.status === 401 && !isAuthRequest) ||
+      (error.response.status === 403 && error.response.data?.code === 'TOKEN_INVALID')
+    );
+
+    if (authInvalid) {
+      redirectToLogin();
     }
 
     return Promise.reject(error);
