@@ -6,8 +6,20 @@ const API_KEY = process.env.SILICON_FLOW_API_KEY;
 const AI_MODEL = process.env.AI_MODEL || 'deepseek-ai/DeepSeek-V4-Flash';
 const SUMMARY_TOOL_TIMEOUT_MS = Number(process.env.SUMMARY_TOOL_TIMEOUT_MS || 45000);
 const USE_REMOTE_SUMMARY_AI = process.env.USE_REMOTE_SUMMARY_AI === '1';
+const USE_REMOTE_STANDARDIZE_AI = process.env.USE_REMOTE_STANDARDIZE_AI === '1' || USE_REMOTE_SUMMARY_AI;
+const USE_REMOTE_CHECK_AI = process.env.USE_REMOTE_CHECK_AI === '1' || USE_REMOTE_SUMMARY_AI;
+const USE_REMOTE_DEAI_AI = process.env.USE_REMOTE_DEAI_AI === '1' || USE_REMOTE_SUMMARY_AI;
+const USE_REMOTE_COLLAPSE_AI = process.env.USE_REMOTE_COLLAPSE_AI === '1' || USE_REMOTE_SUMMARY_AI;
+
+function logAIEvent(event, detail = {}) {
+  const safeDetail = Object.entries(detail)
+    .map(([key, value]) => `${key}=${String(value).replace(/\s+/g, ' ').slice(0, 160)}`)
+    .join(' ');
+  console.log(`[AI] ${event}${safeDetail ? ' ' + safeDetail : ''}`);
+}
 
 async function callAI(messages, maxRetries = 2, timeout = 60000) {
+  const startedAt = Date.now();
   const headers = {
     'Authorization': `Bearer ${API_KEY}`,
     'Content-Type': 'application/json'
@@ -39,9 +51,20 @@ async function callAI(messages, maxRetries = 2, timeout = 60000) {
       }
 
       const result = await response.json();
-      return result.choices?.[0]?.message?.content || '';
+      const content = result.choices?.[0]?.message?.content || '';
+      logAIEvent('call_success', {
+        model: AI_MODEL,
+        duration_ms: Date.now() - startedAt,
+        chars: content.length
+      });
+      return content;
     } catch (error) {
       if (attempt === maxRetries) {
+        logAIEvent('call_failed', {
+          model: AI_MODEL,
+          duration_ms: Date.now() - startedAt,
+          error: error.message || error
+        });
         throw error;
       }
       await new Promise(resolve => setTimeout(resolve, 1000));
@@ -2050,7 +2073,8 @@ ${JSON.stringify(reportData, null, 2)}
   try {
     result = await callAI(messages);
   } catch (e) {
-    result = '';
+    logAIEvent('polish_failed', { mode: autoMode, error: e.message || e });
+    throw new Error('LLM润色调用失败，请稍后重试');
   }
 
   let parsed = null;
@@ -2068,7 +2092,8 @@ ${JSON.stringify(reportData, null, 2)}
   }
 
   if (!parsed || !parsed.projects || !Array.isArray(parsed.projects)) {
-    return buildFallbackOutput(reportData, autoMode);
+    logAIEvent('polish_invalid_json', { mode: autoMode, chars: String(result || '').length });
+    throw new Error('LLM润色返回格式异常，请重试');
   }
 
   const inputIndexMap = new Map();
@@ -2139,6 +2164,8 @@ ${JSON.stringify(reportData, null, 2)}
     }
   });
 
+  parsed.source = 'llm';
+  parsed.model = AI_MODEL;
   return parsed;
 }
 
@@ -3542,11 +3569,11 @@ async function standardizeSummary(summaryData) {
     ? summaryData.currentText.trim()
     : '';
   if (currentText) {
-    return ensureStandardizeResult(localStandardizeSummary(summaryData), summaryData);
+    return { ...ensureStandardizeResult(localStandardizeSummary(summaryData), summaryData), source: 'local_rule' };
   }
 
-  if (!USE_REMOTE_SUMMARY_AI) {
-    return ensureStandardizeResult(localStandardizeSummary(summaryData), summaryData);
+  if (!USE_REMOTE_STANDARDIZE_AI) {
+    return { ...ensureStandardizeResult(localStandardizeSummary(summaryData), summaryData), source: 'local_rule' };
   }
 
   let aiFailed = false;
@@ -3596,14 +3623,14 @@ ${JSON.stringify(summaryData, null, 2)}
     try {
       const parsed = JSON.parse(result);
       if (parsed && (parsed.checkReport || parsed.standardizedText)) {
-        return ensureStandardizeResult(parsed, summaryData);
+        return { ...ensureStandardizeResult(parsed, summaryData), source: 'llm', model: AI_MODEL };
       }
     } catch (_) {}
 
     try {
       const jsonMatch = result.match(/\{[\s\S]*\}/);
       if (jsonMatch) {
-        return ensureStandardizeResult(JSON.parse(jsonMatch[0]), summaryData);
+        return { ...ensureStandardizeResult(JSON.parse(jsonMatch[0]), summaryData), source: 'llm', model: AI_MODEL };
       }
     } catch (_) {}
 
@@ -3613,12 +3640,12 @@ ${JSON.stringify(summaryData, null, 2)}
     aiFailed = true;
   }
 
-  return ensureStandardizeResult(localStandardizeSummary(summaryData), summaryData);
+  return { ...ensureStandardizeResult(localStandardizeSummary(summaryData), summaryData), source: 'local_fallback' };
 }
 
 async function checkErrors(content) {
-  if (!USE_REMOTE_SUMMARY_AI) {
-    return localCheckErrors(content);
+  if (!USE_REMOTE_CHECK_AI) {
+    return { ...localCheckErrors(content), source: 'local_rule' };
   }
 
   try {
@@ -3694,27 +3721,27 @@ ${content}
     try {
       const parsed = JSON.parse(result);
       if (parsed && (parsed.hasIssues !== undefined || parsed.issues || parsed.summary)) {
-        return postProcessAIResult(parsed);
+        return { ...postProcessAIResult(parsed), source: 'llm', model: AI_MODEL };
       }
     } catch (_) {}
 
     try {
       const jsonMatch = result.match(/\{[\s\S]*\}/);
       if (jsonMatch) {
-        return postProcessAIResult(JSON.parse(jsonMatch[0]));
+        return { ...postProcessAIResult(JSON.parse(jsonMatch[0])), source: 'llm', model: AI_MODEL };
       }
     } catch (_) {}
 
-    return localCheckErrors(content);
+    return { ...localCheckErrors(content), source: 'local_fallback' };
   } catch (e) {
     console.warn('AI check timeout/fallback:', e.message || e);
-    return localCheckErrors(content);
+    return { ...localCheckErrors(content), source: 'local_fallback' };
   }
 }
 
 async function deAI(content) {
-  if (!USE_REMOTE_SUMMARY_AI) {
-    return localDeAI(content);
+  if (!USE_REMOTE_DEAI_AI) {
+    return { text: localDeAI(content), source: 'local_rule' };
   }
 
   try {
@@ -3753,21 +3780,21 @@ ${content}
 
     const result = await callAI(messages, 0, SUMMARY_TOOL_TIMEOUT_MS);
     if (result && result.trim()) {
-      return localDeAI(result);
+      return { text: localDeAI(result), source: 'llm', model: AI_MODEL };
     }
-    return localDeAI(content);
+    return { text: localDeAI(content), source: 'local_fallback' };
   } catch (e) {
     console.warn('AI deAI timeout/fallback:', e.message || e);
-    return localDeAI(content);
+    return { text: localDeAI(content), source: 'local_fallback' };
   }
 }
 
 async function collapseSummary(content) {
   const currentText = String(content || '').trim();
-  if (!currentText) return '';
+  if (!currentText) return { text: '', source: 'empty' };
 
-  if (!USE_REMOTE_SUMMARY_AI) {
-    return localCollapseSummary(currentText);
+  if (!USE_REMOTE_COLLAPSE_AI) {
+    return { text: localCollapseSummary(currentText), source: 'local_rule' };
   }
 
   try {
@@ -3801,16 +3828,17 @@ ${currentText}
 
     const result = await callAI(messages, 0, SUMMARY_TOOL_TIMEOUT_MS);
     if (result && result.trim()) {
-      return standardizeCurrentEditorText(result);
+      return { text: standardizeCurrentEditorText(result), source: 'llm', model: AI_MODEL };
     }
-    return localCollapseSummary(currentText);
+    return { text: localCollapseSummary(currentText), source: 'local_fallback' };
   } catch (e) {
     console.warn('AI collapse timeout/fallback:', e.message || e);
-    return localCollapseSummary(currentText);
+    return { text: localCollapseSummary(currentText), source: 'local_fallback' };
   }
 }
 
 async function callAIStream(messages, onChunk, signal, timeout = 120000) {
+  const startedAt = Date.now();
   const headers = {
     'Authorization': `Bearer ${API_KEY}`,
     'Content-Type': 'application/json'
@@ -3845,14 +3873,11 @@ async function callAIStream(messages, onChunk, signal, timeout = 120000) {
       throw new Error(`API request failed with status ${response.status}: ${errText}`);
     }
 
-    const reader = response.body.getReader();
     const decoder = new TextDecoder('utf-8');
     let buffer = '';
     let text = '';
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
+    for await (const value of response.body) {
       buffer += decoder.decode(value, { stream: true });
 
       const lines = buffer.split('\n');
@@ -3876,9 +3901,19 @@ async function callAIStream(messages, onChunk, signal, timeout = 120000) {
     }
 
     clearTimeout(timeoutId);
+    logAIEvent('stream_success', {
+      model: AI_MODEL,
+      duration_ms: Date.now() - startedAt,
+      chars: text.length
+    });
     return text;
   } catch (error) {
     clearTimeout(timeoutId);
+    logAIEvent('stream_failed', {
+      model: AI_MODEL,
+      duration_ms: Date.now() - startedAt,
+      error: error.message || error
+    });
     throw error;
   }
 }
@@ -3947,26 +3982,25 @@ ${JSON.stringify(reportData, null, 2)}
   });
 
   let raw = '';
-  let aiFailed = false;
   try {
     raw = await callAIStream(messages, (text) => {
       const cleaned = extractJSON(text);
       if (cleaned && typeof onChunk === 'function') onChunk(cleaned);
     }, signal);
   } catch (error) {
-    aiFailed = true;
+    logAIEvent('polish_stream_failed', { mode: autoMode, error: error.message || error });
+    throw new Error('LLM润色调用失败，请稍后重试');
   }
 
   let parsed = null;
-  if (!aiFailed) {
-    const jsonText = extractJSON(raw);
-    if (jsonText) {
-      try { parsed = JSON.parse(jsonText); } catch (e) { parsed = null; }
-    }
+  const jsonText = extractJSON(raw);
+  if (jsonText) {
+    try { parsed = JSON.parse(jsonText); } catch (e) { parsed = null; }
   }
 
   if (!parsed || !parsed.projects || !Array.isArray(parsed.projects) || parsed.projects.length === 0) {
-    return buildFallbackOutput(reportData, autoMode);
+    logAIEvent('polish_stream_invalid_json', { mode: autoMode, chars: String(raw || '').length });
+    throw new Error('LLM润色返回格式异常，请重试');
   }
 
   const inputIndexMap = new Map();
@@ -4016,8 +4050,11 @@ ${JSON.stringify(reportData, null, 2)}
   }
 
   if (result.projects.length === 0) {
-    return buildFallbackOutput(reportData, autoMode);
+    logAIEvent('polish_stream_empty_result', { mode: autoMode });
+    throw new Error('LLM润色返回内容为空，请重试');
   }
+  result.source = 'llm';
+  result.model = AI_MODEL;
   return result;
 }
 

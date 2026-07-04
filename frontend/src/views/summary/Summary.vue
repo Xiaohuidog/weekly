@@ -201,6 +201,13 @@ const checkSummary = ref('');
 const checkIssues = ref([]);
 const checkFixes = ref([]);
 const checkFixedText = ref('');
+
+function getAISourceLabel(source) {
+  if (source === 'llm') return 'LLM';
+  if (source === 'local_fallback') return '本地兜底';
+  if (source === 'local_rule') return '本地规则';
+  return '';
+}
 const exportingWord = ref(false);
 const exportingPDF = ref(false);
 
@@ -350,7 +357,8 @@ async function collapseReport() {
     if (result && String(result).trim()) {
       reportContent.value = String(result).trim();
       aiProcessedFlag.value = true;
-      ElMessage.success('周报折叠完成');
+      const sourceLabel = getAISourceLabel(response.data.source);
+      ElMessage.success(sourceLabel ? `周报折叠完成（${sourceLabel}）` : '周报折叠完成');
     } else {
       ElMessage.warning('折叠结果为空');
     }
@@ -391,7 +399,8 @@ async function standardizeReport() {
     standardizeCheckReport.value = checkReport;
     standardizePreview.value = standardizedText;
     standardizeDialogVisible.value = true;
-    ElMessage.success('规范处理完成');
+    const sourceLabel = getAISourceLabel(result.source);
+    ElMessage.success(sourceLabel ? `规范处理完成（${sourceLabel}）` : '规范处理完成');
   } catch (e) {
     ElMessage.error('AI规范处理失败，请稍后重试');
   } finally {
@@ -436,7 +445,8 @@ async function checkErrors() {
       checkIssues.value = issues;
     }
     checkDialogVisible.value = true;
-    ElMessage.success('查错完成');
+    const sourceLabel = getAISourceLabel(result.source);
+    ElMessage.success(sourceLabel ? `查错完成（${sourceLabel}）` : '查错完成');
   } catch (e) {
     ElMessage.error('AI查错失败，请稍后重试');
   } finally {
@@ -495,6 +505,8 @@ async function removeAI() {
     if (result && result.trim()) {
       deaiPreview.value = result;
       deaiDialogVisible.value = true;
+      const sourceLabel = getAISourceLabel(response.data.source);
+      ElMessage.success(sourceLabel ? `去AI味处理完成（${sourceLabel}）` : '去AI味处理完成');
     } else {
       ElMessage.warning('处理结果为空');
     }

@@ -22,7 +22,7 @@ async function polish(req, res) {
       });
     }
 
-    res.json({ result });
+    res.json({ result, source: result.source || 'llm', model: result.model });
   } catch (error) {
     console.error('AI polish error:', error);
     res.status(500).json({ error: 'AI 润色失败，请稍后重试' });
@@ -53,9 +53,15 @@ async function polishStream(req, res) {
     }, 5000);
 
     const abortController = new AbortController();
-    req.on('close', () => {
+    req.on('aborted', () => {
       clearInterval(heartbeat);
       try { abortController.abort(); } catch (e) {}
+    });
+    res.on('close', () => {
+      clearInterval(heartbeat);
+      if (!res.writableEnded) {
+        try { abortController.abort(); } catch (e) {}
+      }
     });
 
     // 立即发送 start，让前端知道"连接已建立，正在处理"
@@ -149,12 +155,16 @@ async function collapse(req, res) {
       return res.status(400).json({ error: '无效的输入数据' });
     }
 
-    let result = await collapseSummary(content);
-    if (typeof result !== 'string') {
-      result = String(content || '');
-    }
+    const collapsed = await collapseSummary(content);
+    const result = collapsed && typeof collapsed === 'object'
+      ? String(collapsed.text || '')
+      : String(collapsed || '');
 
-    res.json({ result });
+    res.json({
+      result,
+      source: collapsed && collapsed.source ? collapsed.source : 'unknown',
+      model: collapsed && collapsed.model
+    });
   } catch (error) {
     console.error('AI collapse error:', error);
     res.status(500).json({ error: '周报折叠失败，请稍后重试' });
@@ -169,12 +179,16 @@ async function removeAI(req, res) {
       return res.status(400).json({ error: '无效的输入数据' });
     }
 
-    let result = await deAI(content);
-    if (typeof result !== 'string') {
-      result = String(content || '');
-    }
+    const deaiResult = await deAI(content);
+    const result = deaiResult && typeof deaiResult === 'object'
+      ? String(deaiResult.text || '')
+      : String(deaiResult || '');
 
-    res.json({ result });
+    res.json({
+      result,
+      source: deaiResult && deaiResult.source ? deaiResult.source : 'unknown',
+      model: deaiResult && deaiResult.model
+    });
   } catch (error) {
     console.error('AI deAI error:', error);
     res.status(500).json({ error: '去AI味处理失败，请稍后重试' });
