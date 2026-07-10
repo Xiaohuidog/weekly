@@ -5,9 +5,10 @@ require('dotenv').config({ path: require('path').join(__dirname, '..', '..', '.e
 const API_URL = 'https://api.siliconflow.cn/v1/chat/completions';
 const API_KEY = process.env.SILICON_FLOW_API_KEY;
 const AI_MODEL = process.env.AI_MODEL || 'deepseek-ai/DeepSeek-V4-Flash';
+const AI_POLISH_MODEL = process.env.AI_POLISH_MODEL || AI_MODEL;
 const SUMMARY_TOOL_TIMEOUT_MS = Number(process.env.SUMMARY_TOOL_TIMEOUT_MS || 45000);
 const AI_POLISH_CONCURRENCY = Math.max(1, Math.min(4, Number(process.env.AI_POLISH_CONCURRENCY || 2)));
-const AI_POLISH_TIMEOUT_MS = Number(process.env.AI_POLISH_TIMEOUT_MS || 45000);
+const AI_POLISH_TIMEOUT_MS = Number(process.env.AI_POLISH_TIMEOUT_MS || 120000);
 const AI_POLISH_CACHE_TTL_MS = Number(process.env.AI_POLISH_CACHE_TTL_MS || 10 * 60 * 1000);
 const AI_POLISH_CACHE_MAX = Number(process.env.AI_POLISH_CACHE_MAX || 100);
 const AI_POLISH_PROMPT_VERSION = 'polish-project-v2';
@@ -26,7 +27,7 @@ function logAIEvent(event, detail = {}) {
   console.log(`[AI] ${event}${safeDetail ? ' ' + safeDetail : ''}`);
 }
 
-async function callAI(messages, maxRetries = 2, timeout = 60000) {
+async function callAI(messages, maxRetries = 2, timeout = 60000, model = AI_MODEL) {
   const startedAt = Date.now();
   const headers = {
     'Authorization': `Bearer ${API_KEY}`,
@@ -34,7 +35,7 @@ async function callAI(messages, maxRetries = 2, timeout = 60000) {
   };
 
   const body = {
-    model: AI_MODEL,
+    model,
     messages: messages,
     temperature: 0.2,
     max_tokens: 2048
@@ -61,7 +62,7 @@ async function callAI(messages, maxRetries = 2, timeout = 60000) {
       const result = await response.json();
       const content = result.choices?.[0]?.message?.content || '';
       logAIEvent('call_success', {
-        model: AI_MODEL,
+        model,
         duration_ms: Date.now() - startedAt,
         chars: content.length
       });
@@ -69,7 +70,7 @@ async function callAI(messages, maxRetries = 2, timeout = 60000) {
     } catch (error) {
       if (attempt === maxRetries) {
         logAIEvent('call_failed', {
-          model: AI_MODEL,
+          model,
           duration_ms: Date.now() - startedAt,
           error: error.message || error
         });
@@ -2101,7 +2102,7 @@ function buildPolishMessagesForProject(project, mode) {
 function getPolishCacheKey(project, mode) {
   const payload = {
     version: AI_POLISH_PROMPT_VERSION,
-    model: AI_MODEL,
+    model: AI_POLISH_MODEL,
     mode,
     projectName: project.projectName,
     items: project.items
@@ -2183,7 +2184,7 @@ async function polishSingleProject(project, autoMode, allProjectNames, options =
 
   const messages = buildPolishMessagesForProject(project, autoMode);
   try {
-    const raw = await callAI(messages, 0, AI_POLISH_TIMEOUT_MS);
+    const raw = await callAI(messages, 0, AI_POLISH_TIMEOUT_MS, AI_POLISH_MODEL);
     const result = parsePolishProject(raw, project, autoMode, allProjectNames);
     setPolishCache(cacheKey, result);
     return { ...result, source: 'llm' };
@@ -2238,7 +2239,7 @@ function buildPolishResult(projectResults) {
   return {
     projects,
     source,
-    model: AI_MODEL,
+    model: AI_POLISH_MODEL,
     cacheCount,
     fallbackCount
   };
@@ -4038,6 +4039,14 @@ async function polishWeeklyReportStream(reportData, mode, onChunk, signal) {
       throw new Error('请求已取消');
     }
     try {
+      const cacheKey = getPolishCacheKey(project, autoMode);
+      if (!getPolishCache(cacheKey)) {
+        partialResults[idx] = buildPolishProjectFallback(project, autoMode);
+        if (typeof onChunk === 'function') {
+          onChunk(JSON.stringify(buildPolishResult(partialResults.filter(Boolean))));
+        }
+      }
+
       const result = await polishSingleProject(project, autoMode, allProjectNames, {
         stream: true,
         signal
