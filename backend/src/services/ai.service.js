@@ -1,15 +1,23 @@
 const fetch = (...args) => import('node-fetch').then(({default: fetch}) => fetch(...args));
+const crypto = require('crypto');
 require('dotenv').config({ path: require('path').join(__dirname, '..', '..', '.env') });
 
 const API_URL = 'https://api.siliconflow.cn/v1/chat/completions';
 const API_KEY = process.env.SILICON_FLOW_API_KEY;
 const AI_MODEL = process.env.AI_MODEL || 'deepseek-ai/DeepSeek-V4-Flash';
 const SUMMARY_TOOL_TIMEOUT_MS = Number(process.env.SUMMARY_TOOL_TIMEOUT_MS || 45000);
+const AI_POLISH_CONCURRENCY = Math.max(1, Math.min(4, Number(process.env.AI_POLISH_CONCURRENCY || 2)));
+const AI_POLISH_TIMEOUT_MS = Number(process.env.AI_POLISH_TIMEOUT_MS || 60000);
+const AI_POLISH_CACHE_TTL_MS = Number(process.env.AI_POLISH_CACHE_TTL_MS || 10 * 60 * 1000);
+const AI_POLISH_CACHE_MAX = Number(process.env.AI_POLISH_CACHE_MAX || 100);
+const AI_POLISH_PROMPT_VERSION = 'polish-project-v2';
 const USE_REMOTE_SUMMARY_AI = process.env.USE_REMOTE_SUMMARY_AI === '1';
 const USE_REMOTE_STANDARDIZE_AI = process.env.USE_REMOTE_STANDARDIZE_AI === '1' || USE_REMOTE_SUMMARY_AI;
 const USE_REMOTE_CHECK_AI = process.env.USE_REMOTE_CHECK_AI === '1' || USE_REMOTE_SUMMARY_AI;
 const USE_REMOTE_DEAI_AI = process.env.USE_REMOTE_DEAI_AI === '1' || USE_REMOTE_SUMMARY_AI;
 const USE_REMOTE_COLLAPSE_AI = process.env.USE_REMOTE_COLLAPSE_AI === '1' || USE_REMOTE_SUMMARY_AI;
+
+const polishCache = new Map();
 
 function logAIEvent(event, detail = {}) {
   const safeDetail = Object.entries(detail)
@@ -2015,158 +2023,217 @@ function extractBusinessKeywords(text) {
   return found;
 }
 
-async function polishWeeklyReport(reportData, mode = null) {
-  const autoMode = mode || analyzeContent(reportData);
-
-  const projectNameStandardText = Object.entries(PROJECT_NAME_STANDARD)
-    .map(([key, val]) => `${key} → ${val}`)
-    .join('；');
-
-  const modeInstruction = autoMode === 'concise'
-    ? '精简版：按主题聚合归纳同类条目，句子紧凑干练。'
-    : '拓写版：按主题聚合归纳，重复内容合并，保留所有业务名称；对过于简短的内容（如"原型整理"、"排班原型"）进行适当扩展，补充合理的业务场景描述，但不添加主观评价或效果描述。';
-
-  const prompt = `【角色】周报润色助手：将零散工作记录整理为标准周报内容。
-
-【核心规则——严格遵守】
-1. 按主题聚合归纳：结构/措辞高度重复的多条同类条目（如多条都是"供应商合同管理"相关），合并为 1-2 条归纳性描述。合并后仍保留所有业务名称。
-2. 主题不同的条目保持独立，不得合并。
-3. 一条输入中如果包含多个独立事项，应按业务对象拆成多条；例如"附近优化:...，Web首页:..."、多项 ETC 页面/接口/本地模拟/联调，不得强行合并。
-4. 同一业务对象的重复短句可以合并；例如多条"收费政策"或多条"车辆绑定/绑卡 UI 重构"可归纳为一条。
-5. 每条内容以动词开头（完成/新增/优化/完善/修复/统一/实现/调整/补充/修改/增强/抽象/梳理/搭建/接入/迭代/整合/补齐/打通/上线/发布/删除/替换/重构/重写/支持/提供/引入/解决/处理/兼容/适配等），使用完整句子。
-6. 保留所有业务名称和关键词（合同、供应商、档案、谈判、合作意向、Hook、el-link、附件、预览、模板、配送、条款等全部保留）。
-7. 严禁出现标点错乱的句子！不得出现"提，升"、"表。单"、"整性与稳定性"、"载反馈"等断句残片。
-8. 不输出编号（1. 2. 3. 等），编号由调用方添加。
-9. 严禁在 items 的每条内容里重复项目名称（如"智慧经营项目"、"一站式项目"等），项目名称只在 projectName 字段中出现。
-
-【项目命名规范（如出现以下名称请统一）】
-${projectNameStandardText}
-
-【输入数据（JSON 格式）】
-${JSON.stringify(reportData, null, 2)}
-
-【输出格式】
-只返回一个纯 JSON 对象，不要输出 markdown 代码块标记、解释性文本或其他内容：
-{
-  "projects": [
-    {
-      "projectName": "项目A",
-      "items": ["条目1内容", "条目2内容", "..."]
-    }
-  ]
+function cloneJSON(value) {
+  return JSON.parse(JSON.stringify(value));
 }
 
-说明：
-- "projectName" 保持原始项目名称，按【项目命名规范】统一。
-- "items" 数组中每一个元素是一条润色后的工作内容。
-- "items" 中每条内容不要加数字编号，也不要加项目名前缀。`.trim();
+function normalizeProjectName(projectName) {
+  let name = String(projectName || '未知项目').trim() || '未知项目';
+  for (const [keyword, standardName] of Object.entries(PROJECT_NAME_STANDARD)) {
+    if (name.includes(keyword)) {
+      name = standardName;
+      break;
+    }
+  }
+  return name;
+}
 
-  const messages = [
-    {
-      role: 'system',
-      content: `你是一名周报编辑助手，专注中文正式书面语润色。严格按 JSON 格式返回，不要输出额外文本。`
-    },
+function normalizePolishProject(project, idx = 0) {
+  return {
+    projectName: String(project?.projectName || '未知项目').trim() || '未知项目',
+    items: Array.isArray(project?.items)
+      ? project.items.map(item => String(item || '').trim()).filter(Boolean)
+      : [],
+    originalIndex: project?.originalIndex !== undefined && project?.originalIndex !== null
+      ? project.originalIndex
+      : idx
+  };
+}
+
+function getAllPolishProjectNames(projects) {
+  const names = new Set();
+  projects.forEach((project) => {
+    names.add(project.projectName);
+    names.add(normalizeProjectName(project.projectName));
+  });
+  return names;
+}
+
+function getRelevantProjectNameRules(projectName) {
+  const name = String(projectName || '');
+  return Object.entries(PROJECT_NAME_STANDARD)
+    .filter(([keyword, standardName]) => name.includes(keyword) || name.includes(standardName))
+    .map(([keyword, standardName]) => `${keyword}->${standardName}`)
+    .join('；');
+}
+
+function buildPolishMessagesForProject(project, mode) {
+  const modeInstruction = mode === 'concise'
+    ? '精简：合并同类事项，删除重复表述，保留结果。'
+    : '拓写：短句补足对象、动作和结果；长句拆到约50字。';
+  const nameRules = getRelevantProjectNameRules(project.projectName);
+  const compactInput = {
+    projectName: project.projectName,
+    items: project.items
+  };
+
+  const prompt = [
+    '将单个项目的周报记录整理为项目经理口吻的正式周报。',
+    `模式：${modeInstruction}`,
+    '硬规则：',
+    '1. 不照抄原文；同类事项先合并，再输出。',
+    '2. 每条只说一个清晰结果；不要没头没尾。',
+    '3. 单句约50字，过长要拆，过碎要合。',
+    '4. 不破词、不破句，不造业务名，不丢关键对象。',
+    '5. 条目以完成/新增/优化/修复/调整/梳理/接入等动词开头。',
+    '6. items里不要编号，不要重复项目名。',
+    nameRules ? `项目命名：${nameRules}` : '',
+    `输入JSON：${JSON.stringify(compactInput)}`,
+    '只返回JSON：{"projectName":"","items":[""]}'
+  ].filter(Boolean).join('\n');
+
+  return [
+    { role: 'system', content: '你是中文周报润色助手。只返回合法JSON，不输出解释。' },
     { role: 'user', content: prompt }
   ];
+}
 
-  let result;
-  try {
-    result = await callAI(messages);
-  } catch (e) {
-    logAIEvent('polish_failed', { mode: autoMode, error: e.message || e });
-    throw new Error('LLM润色调用失败，请稍后重试');
+function getPolishCacheKey(project, mode) {
+  const payload = {
+    version: AI_POLISH_PROMPT_VERSION,
+    model: AI_MODEL,
+    mode,
+    projectName: project.projectName,
+    items: project.items
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+function getPolishCache(key) {
+  const hit = polishCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.createdAt > AI_POLISH_CACHE_TTL_MS) {
+    polishCache.delete(key);
+    return null;
   }
+  return cloneJSON(hit.value);
+}
 
+function setPolishCache(key, value) {
+  if (AI_POLISH_CACHE_TTL_MS <= 0 || AI_POLISH_CACHE_MAX <= 0) return;
+  while (polishCache.size >= AI_POLISH_CACHE_MAX) {
+    const oldestKey = polishCache.keys().next().value;
+    if (!oldestKey) break;
+    polishCache.delete(oldestKey);
+  }
+  polishCache.set(key, { createdAt: Date.now(), value: cloneJSON(value) });
+}
+
+function parsePolishProject(raw, inputProject, autoMode, allProjectNames) {
   let parsed = null;
-  try {
-    parsed = JSON.parse(result);
-  } catch (_) {
+  const jsonText = extractJSON(raw);
+  if (jsonText) {
+    try { parsed = JSON.parse(jsonText); } catch (e) { parsed = null; }
+  }
+  if (!parsed && typeof raw === 'string') {
+    try { parsed = JSON.parse(raw); } catch (e) { parsed = null; }
+  }
+  if (parsed?.projects && Array.isArray(parsed.projects)) {
+    parsed = parsed.projects[0];
+  }
+  if (!parsed || !Array.isArray(parsed.items)) {
+    throw new Error('LLM润色返回格式异常');
+  }
+
+  const projectName = normalizeProjectName(parsed.projectName || inputProject.projectName);
+  let items = finalizePolishItems(parsed.items, autoMode, allProjectNames);
+  items = restoreDroppedCriticalItems(inputProject.items, items);
+  return {
+    projectName,
+    items,
+    originalIndex: inputProject.originalIndex
+  };
+}
+
+async function polishSingleProject(project, autoMode, allProjectNames, options = {}) {
+  const cacheKey = getPolishCacheKey(project, autoMode);
+  const cached = getPolishCache(cacheKey);
+  if (cached) {
+    logAIEvent('polish_cache_hit', {
+      project: project.projectName,
+      items: project.items.length
+    });
+    return { ...cached, source: 'cache' };
+  }
+
+  const messages = buildPolishMessagesForProject(project, autoMode);
+  const raw = options.stream
+    ? await callAIStream(messages, null, options.signal, AI_POLISH_TIMEOUT_MS)
+    : await callAI(messages, 1, AI_POLISH_TIMEOUT_MS);
+  const result = parsePolishProject(raw, project, autoMode, allProjectNames);
+  setPolishCache(cacheKey, result);
+  return { ...result, source: 'llm' };
+}
+
+async function runWithConcurrency(tasks, limit) {
+  const results = new Array(tasks.length);
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < tasks.length) {
+      const current = cursor++;
+      results[current] = await tasks[current]();
+    }
+  }
+
+  const workers = Array.from(
+    { length: Math.min(limit, tasks.length) },
+    () => worker()
+  );
+  await Promise.all(workers);
+  return results;
+}
+
+function buildPolishResult(projectResults) {
+  const projects = projectResults
+    .filter(Boolean)
+    .sort((a, b) => Number(a.originalIndex || 0) - Number(b.originalIndex || 0))
+    .map(({ source, ...project }) => project);
+  const cacheCount = projectResults.filter(project => project?.source === 'cache').length;
+  return {
+    projects,
+    source: cacheCount === projectResults.length ? 'cache' : cacheCount > 0 ? 'llm_cache' : 'llm',
+    model: AI_MODEL,
+    cacheCount
+  };
+}
+
+async function polishWeeklyReport(reportData, mode = null) {
+  const autoMode = mode || analyzeContent(reportData);
+  const projects = (reportData.projects || [])
+    .map((project, idx) => normalizePolishProject(project, idx))
+    .filter(project => project.items.length > 0);
+
+  if (projects.length === 0) {
+    throw new Error('没有可润色的周报内容');
+  }
+
+  const allProjectNames = getAllPolishProjectNames(projects);
+  const tasks = projects.map(project => async () => {
     try {
-      const jsonMatch = result.match(/\{[\s\S]*\}/);
-      if (jsonMatch) {
-        parsed = JSON.parse(jsonMatch[0]);
-      }
-    } catch (_) {
-      parsed = null;
-    }
-  }
-
-  if (!parsed || !parsed.projects || !Array.isArray(parsed.projects)) {
-    logAIEvent('polish_invalid_json', { mode: autoMode, chars: String(result || '').length });
-    throw new Error('LLM润色返回格式异常，请重试');
-  }
-
-  const inputIndexMap = new Map();
-  const allProjectNames = new Set();
-  (reportData.projects || []).forEach((project, idx) => {
-    const key = project.originalIndex !== undefined ? project.originalIndex : idx;
-    inputIndexMap.set(project.projectName, key);
-    allProjectNames.add(project.projectName);
-    if (project.projectName) {
-      for (const [keyword, standardName] of Object.entries(PROJECT_NAME_STANDARD)) {
-        if (project.projectName.includes(keyword)) {
-          allProjectNames.add(standardName);
-        }
-      }
-    }
-  });
-
-  parsed.projects.forEach((project, idx) => {
-    if (project.originalIndex === undefined || project.originalIndex === null) {
-      if (project.projectName !== undefined && inputIndexMap.has(project.projectName)) {
-        project.originalIndex = inputIndexMap.get(project.projectName);
-      } else {
-        project.originalIndex = idx;
-      }
-    }
-    if (project.projectName && typeof project.projectName === 'string') {
-      for (const [keyword, standardName] of Object.entries(PROJECT_NAME_STANDARD)) {
-        if (project.projectName.includes(keyword)) {
-          project.projectName = standardName;
-          break;
-        }
-      }
-    }
-    if (project.items && Array.isArray(project.items)) {
-      project.items = finalizePolishItems(project.items, autoMode, allProjectNames);
-      const matchedInput = (reportData.projects || []).find((inp) => {
-        if (project.originalIndex !== undefined && project.originalIndex !== null && inp.originalIndex === project.originalIndex) return true;
-        if (inp.projectName === project.projectName) return true;
-        return false;
+      return await polishSingleProject(project, autoMode, allProjectNames, { stream: false });
+    } catch (e) {
+      logAIEvent('polish_project_failed', {
+        project: project.projectName,
+        mode: autoMode,
+        error: e.message || e
       });
-      if (matchedInput && Array.isArray(matchedInput.items)) {
-        project.items = restoreDroppedCriticalItems(matchedInput.items, project.items);
-      }
-      const expectedCount = matchedInput && Array.isArray(matchedInput.items) ? matchedInput.items.length : project.items.length;
-      if (project.items.length < expectedCount) {
-        const needsSplit = project.items.some((t) => String(t).includes('；') || String(t).includes(';'));
-        if (needsSplit) {
-          const splitList = [];
-          project.items.forEach((raw) => {
-            const text = String(raw || '').trim();
-            if (text.includes('；') || text.includes(';')) {
-              text.split(/[；;]/).forEach((seg) => {
-                const s = seg.trim().replace(/^[\d、.、\s]*/, '').trim();
-                if (s) splitList.push(s);
-              });
-            } else {
-              splitList.push(text);
-            }
-          });
-          project.items = finalizePolishItems(splitList, autoMode, allProjectNames);
-          if (matchedInput && Array.isArray(matchedInput.items)) {
-            project.items = restoreDroppedCriticalItems(matchedInput.items, project.items);
-          }
-        }
-      }
-    } else {
-      project.items = [];
+      throw new Error(`项目「${project.projectName}」润色失败，请稍后重试`);
     }
   });
 
-  parsed.source = 'llm';
-  parsed.model = AI_MODEL;
-  return parsed;
+  const projectResults = await runWithConcurrency(tasks, AI_POLISH_CONCURRENCY);
+  return buildPolishResult(projectResults);
 }
 
 function expandShortContent(text, mode) {
@@ -3920,141 +3987,46 @@ async function callAIStream(messages, onChunk, signal, timeout = 120000) {
 
 async function polishWeeklyReportStream(reportData, mode, onChunk, signal) {
   const autoMode = mode || analyzeContent(reportData);
+  const projects = (reportData.projects || [])
+    .map((project, idx) => normalizePolishProject(project, idx))
+    .filter(project => project.items.length > 0);
 
-  const projectNameStandardText = Object.entries(PROJECT_NAME_STANDARD)
-    .map(([key, val]) => `${key} → ${val}`)
-    .join('；');
+  if (projects.length === 0) {
+    throw new Error('没有可润色的周报内容');
+  }
 
-  const modeInstruction = autoMode === 'concise'
-    ? '精简版：按主题聚合归纳同类条目，句子紧凑干练。'
-    : '拓写版：按主题聚合归纳，重复内容合并，保留所有业务名称；对过于简短的内容（如"原型整理"、"排班原型"）进行适当扩展，补充合理的业务场景描述，但不添加主观评价或效果描述。';
-
-  const prompt = `【角色】周报润色助手：将零散工作记录整理为标准周报内容。
-
-【核心规则——严格遵守】
-1. 按主题聚合归纳：结构/措辞高度重复的多条同类条目（如多条都是"供应商合同管理"相关），合并为 1-2 条归纳性描述。合并后仍保留所有业务名称。
-2. 主题不同的条目保持独立，不得合并。
-3. 一条输入中如果包含多个独立事项，应按业务对象拆成多条；例如"附近优化:...，Web首页:..."、多项 ETC 页面/接口/本地模拟/联调，不得强行合并。
-4. 同一业务对象的重复短句可以合并；例如多条"收费政策"或多条"车辆绑定/绑卡 UI 重构"可归纳为一条。
-5. 每条内容以动词开头（完成/新增/优化/完善/修复/统一/实现/调整/补充/修改/增强/抽象/梳理/搭建/接入/迭代/整合/补齐/打通/上线/发布/删除/替换/重构/重写/支持/提供/引入/解决/处理/兼容/适配等），使用完整句子。
-6. 保留所有业务名称和关键词（合同、供应商、档案、谈判、合作意向、Hook、el-link、附件、预览、模板、配送、条款等全部保留）。
-7. 严禁出现标点错乱的句子！不得出现"提，升"、"表。单"、"整性与稳定性"、"载反馈"等断句残片。
-8. 不输出编号（1. 2. 3. 等），编号由调用方添加。
-9. 严禁在 items 的每条内容里重复项目名称（如"智慧经营项目"、"一站式项目"等），项目名称只在 projectName 字段中出现。
-
-【项目命名规范（如出现以下名称请统一）】
-${projectNameStandardText}
-
-【输入数据（JSON 格式）】
-${JSON.stringify(reportData, null, 2)}
-
-【输出格式】
-只返回一个纯 JSON 对象，不要输出 markdown 代码块标记、解释性文本或其他内容：
-{
-  "projects": [
-    {
-      "projectName": "项目A",
-      "items": ["条目1内容", "条目2内容", "..."]
+  const allProjectNames = getAllPolishProjectNames(projects);
+  const partialResults = new Array(projects.length);
+  const tasks = projects.map((project, idx) => async () => {
+    if (signal?.aborted) {
+      throw new Error('请求已取消');
     }
-  ]
-}
-
-说明：
-- "projectName" 保持原始项目名称，按【项目命名规范】统一。
-- "items" 数组中每一个元素是一条润色后的工作内容。
-- "items" 中每条内容不要加数字编号，也不要加项目名前缀。`.trim();
-
-  const messages = [
-    { role: 'system', content: '你是一名周报编辑助手，专注中文正式书面语润色。严格按 JSON 格式返回，不要输出额外文本。' },
-    { role: 'user', content: prompt }
-  ];
-
-  const allProjectNames = new Set();
-  (reportData.projects || []).forEach((project) => {
-    allProjectNames.add(project.projectName);
-    if (project.projectName) {
-      for (const [keyword, standardName] of Object.entries(PROJECT_NAME_STANDARD)) {
-        if (project.projectName.includes(keyword)) {
-          allProjectNames.add(standardName);
-        }
+    try {
+      const result = await polishSingleProject(project, autoMode, allProjectNames, {
+        stream: true,
+        signal
+      });
+      partialResults[idx] = result;
+      if (typeof onChunk === 'function') {
+        onChunk(JSON.stringify(buildPolishResult(partialResults.filter(Boolean))));
       }
+      return result;
+    } catch (e) {
+      logAIEvent('polish_stream_project_failed', {
+        project: project.projectName,
+        mode: autoMode,
+        error: e.message || e
+      });
+      throw new Error(`项目「${project.projectName}」润色失败，请稍后重试`);
     }
   });
 
-  let raw = '';
-  try {
-    raw = await callAIStream(messages, (text) => {
-      const cleaned = extractJSON(text);
-      if (cleaned && typeof onChunk === 'function') onChunk(cleaned);
-    }, signal);
-  } catch (error) {
-    logAIEvent('polish_stream_failed', { mode: autoMode, error: error.message || error });
-    throw new Error('LLM润色调用失败，请稍后重试');
-  }
-
-  let parsed = null;
-  const jsonText = extractJSON(raw);
-  if (jsonText) {
-    try { parsed = JSON.parse(jsonText); } catch (e) { parsed = null; }
-  }
-
-  if (!parsed || !parsed.projects || !Array.isArray(parsed.projects) || parsed.projects.length === 0) {
-    logAIEvent('polish_stream_invalid_json', { mode: autoMode, chars: String(raw || '').length });
-    throw new Error('LLM润色返回格式异常，请重试');
-  }
-
-  const inputIndexMap = new Map();
-  (reportData.projects || []).forEach((project, idx) => {
-    const key = project.originalIndex !== undefined ? project.originalIndex : idx;
-    inputIndexMap.set(project.projectName, key);
-  });
-
-  const result = { projects: [] };
-  for (let pIdx = 0; pIdx < parsed.projects.length; pIdx++) {
-    const project = parsed.projects[pIdx];
-    if (!project.projectName || !project.items || !Array.isArray(project.items)) {
-      continue;
-    }
-
-    let projectName = project.projectName;
-    if (projectName && typeof projectName === 'string') {
-      for (const [keyword, standardName] of Object.entries(PROJECT_NAME_STANDARD)) {
-        if (projectName.includes(keyword)) {
-          projectName = standardName;
-          break;
-        }
-      }
-    }
-
-    let originalIndex = null;
-    if (project.originalIndex !== undefined && project.originalIndex !== null) {
-      originalIndex = project.originalIndex;
-    } else if (inputIndexMap.has(project.projectName)) {
-      originalIndex = inputIndexMap.get(project.projectName);
-    } else {
-      originalIndex = pIdx;
-    }
-
-    const matchedInput = (reportData.projects || []).find((inp, idx) => {
-      const key = inp.originalIndex !== undefined ? inp.originalIndex : idx;
-      if (key === originalIndex) return true;
-      if (inp.projectName === project.projectName || inp.projectName === projectName) return true;
-      return false;
-    });
-    let processedItems = finalizePolishItems(project.items, autoMode, allProjectNames);
-    if (matchedInput && Array.isArray(matchedInput.items)) {
-      processedItems = restoreDroppedCriticalItems(matchedInput.items, processedItems);
-    }
-
-    result.projects.push({ projectName, items: processedItems, originalIndex });
-  }
-
+  const projectResults = await runWithConcurrency(tasks, AI_POLISH_CONCURRENCY);
+  const result = buildPolishResult(projectResults);
   if (result.projects.length === 0) {
     logAIEvent('polish_stream_empty_result', { mode: autoMode });
     throw new Error('LLM润色返回内容为空，请重试');
   }
-  result.source = 'llm';
-  result.model = AI_MODEL;
   return result;
 }
 

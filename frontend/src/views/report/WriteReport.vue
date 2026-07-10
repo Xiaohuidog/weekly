@@ -365,7 +365,14 @@ async function polishReport() {
  const itemCount = reportData.projects.reduce((sum, p) => sum + p.items.length, 0) || 1;
  const avgLen = originalContent.value.length / itemCount;
  currentModeText.value = itemCount >= 6 || avgLen > 80 ? '智能精简' : avgLen < 30 ? '智能拓写' : '智能优化';
- ElMessage.success(result.source === 'llm' ? 'AI润色完成' : '润色完成（本地规则）');
+ const sourceText = result.source === 'cache'
+   ? '缓存命中'
+   : result.source === 'llm_cache'
+     ? 'AI润色完成（部分缓存）'
+     : result.source === 'llm'
+       ? 'AI润色完成'
+       : '润色完成（本地规则）';
+ ElMessage.success(sourceText);
  } else {
  ElMessage.warning('AI 返回内容格式异常，请重试');
  }
