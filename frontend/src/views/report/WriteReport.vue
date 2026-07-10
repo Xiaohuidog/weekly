@@ -369,6 +369,10 @@ async function polishReport() {
    ? '缓存命中'
    : result.source === 'llm_cache'
      ? 'AI润色完成（部分缓存）'
+     : result.source === 'llm_fallback' || result.source === 'llm_cache_fallback'
+       ? 'AI润色完成（部分本地兜底）'
+       : result.source === 'local_fallback'
+         ? '润色完成（本地兜底）'
      : result.source === 'llm'
        ? 'AI润色完成'
        : '润色完成（本地规则）';

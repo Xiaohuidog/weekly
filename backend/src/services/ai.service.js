@@ -7,7 +7,7 @@ const API_KEY = process.env.SILICON_FLOW_API_KEY;
 const AI_MODEL = process.env.AI_MODEL || 'deepseek-ai/DeepSeek-V4-Flash';
 const SUMMARY_TOOL_TIMEOUT_MS = Number(process.env.SUMMARY_TOOL_TIMEOUT_MS || 45000);
 const AI_POLISH_CONCURRENCY = Math.max(1, Math.min(4, Number(process.env.AI_POLISH_CONCURRENCY || 2)));
-const AI_POLISH_TIMEOUT_MS = Number(process.env.AI_POLISH_TIMEOUT_MS || 90000);
+const AI_POLISH_TIMEOUT_MS = Number(process.env.AI_POLISH_TIMEOUT_MS || 45000);
 const AI_POLISH_CACHE_TTL_MS = Number(process.env.AI_POLISH_CACHE_TTL_MS || 10 * 60 * 1000);
 const AI_POLISH_CACHE_MAX = Number(process.env.AI_POLISH_CACHE_MAX || 100);
 const AI_POLISH_PROMPT_VERSION = 'polish-project-v2';
@@ -2129,6 +2129,21 @@ function setPolishCache(key, value) {
   polishCache.set(key, { createdAt: Date.now(), value: cloneJSON(value) });
 }
 
+function buildPolishProjectFallback(project, autoMode) {
+  const fallback = buildFallbackOutput({ projects: [project] }, autoMode);
+  const fallbackProject = fallback.projects?.[0] || {
+    projectName: project.projectName,
+    originalIndex: project.originalIndex,
+    items: project.items
+  };
+  return {
+    projectName: normalizeProjectName(fallbackProject.projectName || project.projectName),
+    items: Array.isArray(fallbackProject.items) ? fallbackProject.items : [],
+    originalIndex: project.originalIndex,
+    source: 'local_fallback'
+  };
+}
+
 function parsePolishProject(raw, inputProject, autoMode, allProjectNames) {
   let parsed = null;
   const jsonText = extractJSON(raw);
@@ -2167,10 +2182,19 @@ async function polishSingleProject(project, autoMode, allProjectNames, options =
   }
 
   const messages = buildPolishMessagesForProject(project, autoMode);
-  const raw = await callAI(messages, 1, AI_POLISH_TIMEOUT_MS);
-  const result = parsePolishProject(raw, project, autoMode, allProjectNames);
-  setPolishCache(cacheKey, result);
-  return { ...result, source: 'llm' };
+  try {
+    const raw = await callAI(messages, 0, AI_POLISH_TIMEOUT_MS);
+    const result = parsePolishProject(raw, project, autoMode, allProjectNames);
+    setPolishCache(cacheKey, result);
+    return { ...result, source: 'llm' };
+  } catch (e) {
+    logAIEvent('polish_project_fallback', {
+      project: project.projectName,
+      mode: autoMode,
+      error: e.message || e
+    });
+    return buildPolishProjectFallback(project, autoMode);
+  }
 }
 
 async function runWithConcurrency(tasks, limit) {
@@ -2198,11 +2222,25 @@ function buildPolishResult(projectResults) {
     .sort((a, b) => Number(a.originalIndex || 0) - Number(b.originalIndex || 0))
     .map(({ source, ...project }) => project);
   const cacheCount = projectResults.filter(project => project?.source === 'cache').length;
+  const fallbackCount = projectResults.filter(project => project?.source === 'local_fallback').length;
+  let source = 'llm';
+  if (fallbackCount === projectResults.length) {
+    source = 'local_fallback';
+  } else if (cacheCount === projectResults.length) {
+    source = 'cache';
+  } else if (fallbackCount > 0 && cacheCount > 0) {
+    source = 'llm_cache_fallback';
+  } else if (fallbackCount > 0) {
+    source = 'llm_fallback';
+  } else if (cacheCount > 0) {
+    source = 'llm_cache';
+  }
   return {
     projects,
-    source: cacheCount === projectResults.length ? 'cache' : cacheCount > 0 ? 'llm_cache' : 'llm',
+    source,
     model: AI_MODEL,
-    cacheCount
+    cacheCount,
+    fallbackCount
   };
 }
 
