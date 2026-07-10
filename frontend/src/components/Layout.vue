@@ -25,20 +25,20 @@
     
     <aside class="sidebar">
       <nav class="sidebar-nav">
-        <button v-for="item in menuItems" :key="item.path" type="button" 
-           :class="{ active: currentRoute === item.path }" class="nav-item" @click="navigateTo(item.path)">
+        <a v-for="item in menuItems" :key="item.path" :href="resolveHref(item.path)"
+           :class="{ active: currentRoute === item.path }" class="nav-item" @click="navigateTo($event, item.path)">
           <span class="nav-icon">{{ item.icon }}</span>
           <span class="nav-text">{{ item.label }}</span>
-        </button>
+        </a>
         
         <template v-if="isAdminUser">
           <div class="nav-divider"></div>
           
-          <button v-for="item in adminMenuItems" :key="item.path" type="button" 
-             :class="{ active: currentRoute === item.path }" class="nav-item" @click="navigateTo(item.path)">
+          <a v-for="item in adminMenuItems" :key="item.path" :href="resolveHref(item.path)"
+             :class="{ active: currentRoute === item.path }" class="nav-item" @click="navigateTo($event, item.path)">
             <span class="nav-icon">{{ item.icon }}</span>
             <span class="nav-text">{{ item.label }}</span>
-          </button>
+          </a>
         </template>
       </nav>
       
@@ -100,9 +100,18 @@ function goToProfile() {
   router.push('/profile');
 }
 
-function navigateTo(path) {
+function resolveHref(path) {
+  return router.resolve(path).href;
+}
+
+function navigateTo(event, path) {
+  if (event) {
+    event.preventDefault();
+  }
   if (route.path !== path) {
-    router.push(path);
+    router.push(path).catch(() => {
+      window.location.href = resolveHref(path);
+    });
   }
 }
 </script>
