@@ -7,7 +7,7 @@ const API_KEY = process.env.SILICON_FLOW_API_KEY;
 const AI_MODEL = process.env.AI_MODEL || 'deepseek-ai/DeepSeek-V4-Flash';
 const SUMMARY_TOOL_TIMEOUT_MS = Number(process.env.SUMMARY_TOOL_TIMEOUT_MS || 45000);
 const AI_POLISH_CONCURRENCY = Math.max(1, Math.min(4, Number(process.env.AI_POLISH_CONCURRENCY || 2)));
-const AI_POLISH_TIMEOUT_MS = Number(process.env.AI_POLISH_TIMEOUT_MS || 60000);
+const AI_POLISH_TIMEOUT_MS = Number(process.env.AI_POLISH_TIMEOUT_MS || 90000);
 const AI_POLISH_CACHE_TTL_MS = Number(process.env.AI_POLISH_CACHE_TTL_MS || 10 * 60 * 1000);
 const AI_POLISH_CACHE_MAX = Number(process.env.AI_POLISH_CACHE_MAX || 100);
 const AI_POLISH_PROMPT_VERSION = 'polish-project-v2';
@@ -2167,9 +2167,7 @@ async function polishSingleProject(project, autoMode, allProjectNames, options =
   }
 
   const messages = buildPolishMessagesForProject(project, autoMode);
-  const raw = options.stream
-    ? await callAIStream(messages, null, options.signal, AI_POLISH_TIMEOUT_MS)
-    : await callAI(messages, 1, AI_POLISH_TIMEOUT_MS);
+  const raw = await callAI(messages, 1, AI_POLISH_TIMEOUT_MS);
   const result = parsePolishProject(raw, project, autoMode, allProjectNames);
   setPolishCache(cacheKey, result);
   return { ...result, source: 'llm' };

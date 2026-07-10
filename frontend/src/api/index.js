@@ -160,7 +160,7 @@ export const aiAPI = {
     return new Promise((resolve, reject) => {
       const token = localStorage.getItem('token');
       const abortController = new AbortController();
-      const timeoutId = setTimeout(() => abortController.abort(new Error('请求超时')), 120000);
+      const timeoutId = setTimeout(() => abortController.abort(new Error('请求超时')), 180000);
       fetch(API_BASE_URL + '/ai/polish-stream', {
         method: 'POST',
         headers: {
