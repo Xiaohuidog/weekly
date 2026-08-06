@@ -147,7 +147,15 @@ async function handleLogin() {
       window.location.href = window.location.origin + '/weekly/';
     }, 500);
   } catch (error) {
-    ElMessage.error('账号或密码错误，请重试');
+    const status = error.response?.status;
+    const message = error.response?.data?.error;
+    if (status === 401) {
+      ElMessage.error(message || '账号或密码错误，请重试');
+    } else if (status === 429) {
+      ElMessage.error(message || '登录尝试次数过多，请稍后再试');
+    } else {
+      ElMessage.error('登录服务暂不可用，请稍后重试');
+    }
     generateCaptcha();
     form.captcha = '';
     removeToken();

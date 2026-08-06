@@ -1,14 +1,16 @@
-const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
 const { db } = require('../../config/database');
 const { generateToken, verifyRefreshToken } = require('../middleware/auth.middleware');
 
-const JWT_SECRET = process.env.JWT_SECRET;
-const JWT_EXPIRES_IN = '24h';
-
 const loginFailureMap = new Map();
+
+function normalizeLoginCredentials(body) {
+  const username = typeof body?.username === 'string' ? body.username.trim() : '';
+  const password = typeof body?.password === 'string' ? body.password : '';
+  return { username, password };
+}
 
 function recordLoginFailure(username) {
   const now = Date.now();
@@ -51,22 +53,28 @@ function validatePasswordComplexity(password) {
 
 async function login(req, res) {
   try {
-    const { username, password } = req.body;
+    const { username, password } = normalizeLoginCredentials(req.body);
 
     if (!username || !password) {
-      return res.status(400).json({ error: '请输入账号和密码' });
+      return res.status(400).json({
+        error: '请输入账号和密码',
+        code: 'AUTH_CREDENTIALS_REQUIRED'
+      });
     }
 
     const lockRemaining = checkLoginLock(username);
     if (lockRemaining !== null) {
-      return res.status(429).json({ error: `账号临时锁定，请 ${lockRemaining} 分钟后重试` });
+      return res.status(429).json({
+        error: `账号临时锁定，请 ${lockRemaining} 分钟后重试`,
+        code: 'AUTH_ACCOUNT_LOCKED'
+      });
     }
 
     const user = db.prepare('SELECT * FROM users WHERE username = ? AND is_active = 1').get(username);
 
     if (!user) {
       recordLoginFailure(username);
-      return res.status(401).json({ error: '账号或密码错误' });
+      return res.status(401).json({ error: '账号或密码错误', code: 'AUTH_CREDENTIALS_INVALID' });
     }
 
     const isValidPassword = await bcrypt.compare(password, user.password_hash);
@@ -75,13 +83,14 @@ async function login(req, res) {
       const record = recordLoginFailure(username);
       const remainingAttempts = Math.max(0, 5 - record.count);
       return res.status(401).json({
-        error: remainingAttempts > 0 ? `账号或密码错误（剩余尝试次数：${remainingAttempts}）` : '账号或密码错误'
+        error: remainingAttempts > 0 ? `账号或密码错误（剩余尝试次数：${remainingAttempts}）` : '账号或密码错误',
+        code: 'AUTH_CREDENTIALS_INVALID'
       });
     }
 
     loginFailureMap.delete(String(username).toLowerCase());
 
-    const { accessToken, refreshToken } = generateToken(user);
+    const { accessToken, refreshToken, accessTokenExpiresIn } = generateToken(user);
 
     res.cookie('refreshToken', refreshToken, {
       httpOnly: true,
@@ -92,6 +101,8 @@ async function login(req, res) {
 
     res.json({
       token: accessToken,
+      token_type: 'Bearer',
+      expires_in: accessTokenExpiresIn,
       first_login: user.first_login === 1,
       user: {
         id: user.id,
@@ -102,7 +113,7 @@ async function login(req, res) {
       }
     });
   } catch (error) {
-    res.status(500).json({ error: '登录失败' });
+    res.status(500).json({ error: '登录失败', code: 'AUTH_LOGIN_FAILED' });
   }
 }
 
@@ -121,7 +132,7 @@ async function refreshToken(req, res) {
       return res.status(401).json({ error: '用户不存在', code: 'USER_NOT_FOUND' });
     }
 
-    const { accessToken, refreshToken: newRefreshToken } = generateToken(user);
+    const { accessToken, refreshToken: newRefreshToken, accessTokenExpiresIn } = generateToken(user);
 
     res.cookie('refreshToken', newRefreshToken, {
       httpOnly: true,
@@ -132,6 +143,8 @@ async function refreshToken(req, res) {
 
     res.json({
       token: accessToken,
+      token_type: 'Bearer',
+      expires_in: accessTokenExpiresIn,
       user: {
         id: user.id,
         username: user.username,

@@ -2,6 +2,7 @@ const jwt = require('jsonwebtoken');
 require('dotenv').config({ path: require('path').join(__dirname, '..', '..', '.env') });
 
 const JWT_SECRET = process.env.JWT_SECRET;
+const ACCESS_TOKEN_EXPIRES_IN = process.env.JWT_ACCESS_TOKEN_EXPIRES_IN || '30d';
 
 function authenticateToken(req, res, next) {
   const authHeader = req.headers['authorization'];
@@ -39,10 +40,10 @@ function generateToken(user) {
     is_admin: user.is_admin
   };
   
-  const accessToken = jwt.sign(payload, JWT_SECRET, { expiresIn: '30d' });
+  const accessToken = jwt.sign(payload, JWT_SECRET, { expiresIn: ACCESS_TOKEN_EXPIRES_IN });
   const refreshToken = jwt.sign({ id: user.id }, JWT_SECRET, { expiresIn: '30d' });
   
-  return { accessToken, refreshToken };
+  return { accessToken, refreshToken, accessTokenExpiresIn: ACCESS_TOKEN_EXPIRES_IN };
 }
 
 function verifyRefreshToken(refreshToken) {

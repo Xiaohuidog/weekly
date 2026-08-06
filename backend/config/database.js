@@ -12,6 +12,7 @@ if (!fs.existsSync(dbDir)) {
 
 let sqlDb = null;
 let initialized = false;
+let transactionDepth = 0;
 
 function saveToDisk() {
   if (!sqlDb) return;
@@ -126,6 +127,22 @@ async function initDatabase() {
     sqlDb.run(createHolidaysTable);
     sqlDb.run(createSummaryReportsTable);
     try { sqlDb.run('CREATE INDEX IF NOT EXISTS idx_reports_user_week ON weekly_reports(user_id, week_start_date)'); } catch(e) {}
+    try {
+      const duplicates = sqlDb.exec(`
+        SELECT user_id, week_start_date, COUNT(*) AS count
+        FROM weekly_reports
+        GROUP BY user_id, week_start_date
+        HAVING COUNT(*) > 1
+      `);
+      const hasDuplicates = duplicates.length > 0 && duplicates[0].values.length > 0;
+      if (hasDuplicates) {
+        console.warn('Skipped weekly report unique index because duplicate historical reports exist');
+      } else {
+        sqlDb.run('CREATE UNIQUE INDEX IF NOT EXISTS uq_weekly_reports_user_week ON weekly_reports(user_id, week_start_date)');
+      }
+    } catch (e) {
+      console.warn('Unable to create weekly report unique index:', e.message);
+    }
     try { sqlDb.run('CREATE INDEX IF NOT EXISTS idx_items_report ON report_items(report_id)'); } catch(e) {}
     try { sqlDb.run('CREATE INDEX IF NOT EXISTS idx_projects_parent ON projects(parent_id)'); } catch(e) {}
     try { sqlDb.run('ALTER TABLE summary_reports ADD COLUMN title TEXT'); } catch(e) {}
@@ -153,7 +170,7 @@ function prepare(sql) {
         lastInsertRowid = results[0].values[0][0];
         changes = results[0].values[0][1];
       }
-      saveToDisk();
+      if (transactionDepth === 0) saveToDisk();
       return { lastInsertRowid, changes };
     },
     get: function(...args) {
@@ -196,11 +213,30 @@ const db = {
     statements.forEach(stmt => {
       try { sqlDb.run(stmt); } catch (e) {}
     });
-    saveToDisk();
+    if (transactionDepth === 0) saveToDisk();
   },
   pragma: (str) => {
     checkInit();
     try { sqlDb.run('PRAGMA ' + str); } catch (e) {}
+  },
+  transaction: (callback) => {
+    checkInit();
+    if (transactionDepth > 0) return callback();
+
+    sqlDb.run('BEGIN IMMEDIATE');
+    transactionDepth += 1;
+    try {
+      const result = callback();
+      sqlDb.run('COMMIT');
+      transactionDepth -= 1;
+      saveToDisk();
+      return result;
+    } catch (error) {
+      try { sqlDb.run('ROLLBACK'); } catch (rollbackError) {}
+      transactionDepth -= 1;
+      saveToDisk();
+      throw error;
+    }
   }
 };
 
