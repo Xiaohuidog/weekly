@@ -71,6 +71,7 @@
             <el-option label="产品工程师" value="product_engineer" />
             <el-option label="UI设计师" value="ui_designer" />
             <el-option label="研发工程师" value="dev_engineer" />
+            <el-option label="测试工程师" value="test_engineer" />
           </el-select>
         </el-form-item>
         <el-form-item label="是否管理员">
@@ -109,7 +110,8 @@ function getRoleLabel(role) {
  const roles = {
  product_engineer: '产品工程师',
  ui_designer: 'UI设计师',
- dev_engineer: '研发工程师'
+ dev_engineer: '研发工程师',
+ test_engineer: '测试工程师'
  };
  return roles[role] || role;
 }
@@ -118,6 +120,7 @@ function getRoleTagType(role) {
  product_engineer: 'purple',
  ui_designer: 'pink',
  dev_engineer: 'primary',
+ test_engineer: 'success',
  admin: 'danger'
  };
  return types[role] || 'info';

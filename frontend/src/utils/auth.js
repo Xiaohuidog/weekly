@@ -67,6 +67,7 @@ export function getRoleLabel(role) {
     product_engineer: '产品工程师',
     ui_designer: 'UI设计师',
     dev_engineer: '研发工程师',
+    test_engineer: '测试工程师',
     admin: '管理员'
   };
   return roles[role] || role;

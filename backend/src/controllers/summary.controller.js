@@ -19,6 +19,7 @@ function textToProjects(text) {
   ];
   const knownCategoryNames = [
     '产品设计',
+    '项目测试',
     '小程序（数转版）',
     '小程序（在线版）',
     'Web 端',
@@ -216,21 +217,27 @@ function cleanContent(content) {
 const ROLE_SORT_ORDER = {
   product_engineer: 1,
   ui_designer: 2,
-  dev_engineer: 3
+  dev_engineer: 3,
+  test_engineer: 4
 };
 
 function isProductOrDesignRole(role_type) {
   return role_type === 'product_engineer' || role_type === 'ui_designer';
 }
 
+function isTestRole(role_type) {
+  return role_type === 'test_engineer';
+}
+
 function isTechRole(role_type) {
-  return !isProductOrDesignRole(role_type);
+  return !isProductOrDesignRole(role_type) && !isTestRole(role_type);
 }
 
 /**
  * 汇总规则：
  * - 所有工作内容按一级项目分组
  * - 产品策划/UI设计师的工作 → "产品设计"（扁平列表）
+ * - 测试工程师的工作 → "项目测试"（扁平列表）
  * - 工程师的工作 → 按二级项目分组（每个二级项目是独立分类块，下方逐条展示工作内容）
  * - 一级项目与二级项目的顺序，与项目管理列表完全一致（projects 表 parent_id NULLS FIRST, created_at ASC）
  */
@@ -380,8 +387,9 @@ function groupByProject(reports, items) {
 
     console.log('[DEBUG] 一级项目', parentId, 'allRawItems.length =', allRawItems.length);
 
-    // 按角色分离：产品/UI设计师 → 产品设计块；工程师 → 按二级项目分组
+    // 按角色分离：产品/UI设计师 → 产品设计块；测试工程师 → 项目测试块；工程师 → 按二级项目分组
     const productDesignRawItems = allRawItems.filter(item => isProductOrDesignRole(item.role_type));
+    const testRawItems = allRawItems.filter(item => isTestRole(item.role_type));
     const techRawItems = allRawItems.filter(item => isTechRole(item.role_type));
 
     const sortedItems = [];
@@ -461,6 +469,23 @@ function groupByProject(reports, items) {
       });
     }
 
+    // 3) 项目测试块（扁平列表），固定排在产品设计和技术研发之后
+    if (testRawItems.length > 0) {
+      const testItems = [...testRawItems].sort((a, b) => {
+        const orderA = officialProjectOrder[a.subProjectId] !== undefined ? officialProjectOrder[a.subProjectId] : 9999;
+        const orderB = officialProjectOrder[b.subProjectId] !== undefined ? officialProjectOrder[b.subProjectId] : 9999;
+        return orderA - orderB;
+      });
+
+      sortedItems.push({
+        type: 'category',
+        name: '项目测试',
+        items: testItems.map(item => ({
+          content: item.subProjectName ? item.subProjectName + item.content : item.content
+        }))
+      });
+    }
+
     if (sortedItems.length > 0) {
       result.push({
         id: parentId,
@@ -476,6 +501,9 @@ function groupByProject(reports, items) {
 function getCategoryByRole(role_type) {
   if (role_type === 'product_engineer' || role_type === 'ui_designer') {
     return '产品设计';
+  }
+  if (role_type === 'test_engineer') {
+    return '项目测试';
   }
   return '技术研发';
 }
