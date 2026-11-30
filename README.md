@@ -1,176 +1,103 @@
 # 周报管理系统
 
-一个现代化的团队周报管理系统，支持周报撰写、项目管理、统计分析和 AI 辅助写作功能。
+面向团队的周报管理系统，支持按项目填报周报、AI 辅助整理与生成、提交率和工时统计，并可导出为 Word 或 PDF。成员填写和提交当周工作，管理员查看团队汇总、调整汇总内容并导出。
 
 ## 功能特性
 
-- **周报管理** - 撰写、查看、编辑周报，支持按项目分类
-- **项目管理** - 创建、编辑、删除项目，支持层级结构
-- **团队管理** - 管理员管理用户账号和权限
-- **统计分析** - 周报提交率、工作时长等数据可视化
-- **AI 辅助写作** - 基于 DeepSeek V4 模型自动生成周报内容
-- **导出功能** - 支持导出为 Word 和 PDF 格式
-- **用户认证** - JWT 安全认证，支持角色权限控制
-
-## 技术栈
-
-### 前端
-- Vue 3 + Vite
-- Element Plus (UI 组件库)
-- ECharts (数据可视化)
-- Vue Router (路由管理)
-- Axios (HTTP 请求)
-
-### 后端
-- Node.js + Express
-- SQLite (轻量级数据库)
-- JWT (身份认证)
-- bcryptjs (密码加密)
-- docxtemplater / pdfkit (文档导出)
-- Silicon Flow API (AI 服务)
-
-### 部署
-- Docker + Docker Compose
-- Nginx (反向代理)
-
-## 项目结构
-
-```
-weekly/
-├── backend/          # 后端服务
-│   ├── config/       # 配置文件 (数据库、节假日)
-│   ├── data/         # 数据库文件
-│   ├── src/
-│   │   ├── controllers/   # 控制器
-│   │   ├── middleware/    # 中间件 (认证、错误处理)
-│   │   ├── routes/        # 路由定义
-│   │   └── services/      # 业务服务
-│   ├── index.js          # 入口文件
-│   └── package.json
-├── frontend/         # 前端应用
-│   ├── src/
-│   │   ├── api/          # API 接口封装
-│   │   ├── components/   # 公共组件
-│   │   ├── router/       # 路由配置
-│   │   ├── utils/        # 工具函数
-│   │   └── views/        # 页面视图
-│   ├── index.html
-│   └── package.json
-├── nginx/            # Nginx 配置
-├── docker-compose.yml
-└── .env.example
-```
+- **周报填报**：按项目记录工作内容和工时，查看、编辑及提交周报。
+- **团队汇总**：按周查看团队提交情况，按项目、人员和时间分析提交率与工时。
+- **AI 辅助写作**：通过硅基流动对接模型，润色工作记录、规范表述，辅助整理周报。
+- **文档导出**：将周报汇总导出为 Word（`.docx`）或 PDF。
+- **项目与成员管理**：支持项目分层、成员账号和角色权限管理。
 
 ## 快速开始
 
-### 环境要求
+本地开发需要 **Node.js 22.12 或更高版本**及 npm。后端使用 SQLite 文件，无需单独安装数据库。AI 功能使用的 API Key 可按需配置。
 
-- Node.js >= 18
-- Docker >= 20
-- Docker Compose >= 2
+```bash
+git clone https://github.com/Xiaohuidog/weekly.git
+cd weekly
+cp backend/.env.example backend/.env
+```
 
-### 开发模式
+编辑 `backend/.env`，将 `JWT_SECRET` 替换成随机字符串。可用 `openssl rand -hex 32` 生成。需要 AI 功能时，再填写 `SILICON_FLOW_API_KEY`。
 
-**后端启动**
+在第一个终端启动后端。
 
 ```bash
 cd backend
-npm install
-cp .env.example .env
-# 编辑 .env 文件，配置 AI API Key
+npm ci
 npm run dev
 ```
 
-**前端启动**
+在第二个终端从仓库根目录启动前端。
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
-访问 http://localhost:5173 查看应用。
+打开 [http://localhost:5173/weekly/](http://localhost:5173/weekly/)。前端通过 Vite 将 `/api` 请求转发到后端的 `3000` 端口。
 
-### Docker 部署
+### 首次登录
+
+首次初始化数据库时，系统会创建管理员 `laodeng`。临时密码在该次后端启动日志中生成，首次登录后请修改密码。
+
+### 环境变量
+
+| 变量 | 用途 | 本地默认值或设置方式 |
+| --- | --- | --- |
+| `PORT` | 后端监听端口 | `3000` |
+| `JWT_SECRET` | 登录令牌签名密钥 | 设置为随机字符串 |
+| `SILICON_FLOW_API_KEY` | 硅基流动 API Key | 使用远程 AI 功能时填写 |
+| `AI_MODEL` | AI 模型 | `deepseek-ai/DeepSeek-V4-Flash` |
+| `FRONTEND_URL` | 前端来源 | `http://localhost:5173` |
+| `CORS_ORIGINS` | 允许跨域访问的来源 | 按需配置，多个来源用逗号分隔 |
+| `DATABASE_PATH` | SQLite 数据库文件 | `./data/weekly.db`，相对于后端启动目录 |
+
+## Docker 部署
+
+仓库包含 [Compose 配置](docker-compose.yml)，由 Nginx 提供 `/weekly/` 页面并转发 `/api/` 请求。当前 [后端 Dockerfile](backend/Dockerfile) 使用 Node.js 20，低于锁定依赖的版本要求。构建镜像前，先将基础镜像调整为兼容版本，例如 `node:24-bookworm-slim`。
+
+从仓库根目录执行以下命令。Compose 从根目录 `.env` 读取配置。本地开发的配置文件位于 `backend/.env`。
 
 ```bash
-# 构建前端
-cd frontend
-npm install
-npm run build
-
-# 创建环境变量文件
+npm --prefix frontend ci
+npm --prefix frontend run build
 cp backend/.env.example .env
-# 编辑 .env 文件
-
-# 启动服务
-docker-compose up -d
 ```
 
-访问 http://localhost 查看应用。
+编辑根目录 `.env`，设置 `JWT_SECRET`，将 `FRONTEND_URL` 和 `CORS_ORIGINS` 设为实际站点来源，例如 `http://localhost`。然后启动服务。
 
-## 环境变量配置
-
-复制 `.env.example` 并修改配置：
-
-```env
-# 后端端口
-PORT=3000
-
-# JWT 密钥 (生产环境请使用强随机字符串)
-JWT_SECRET=your-strong-secret-key
-
-# Silicon Flow AI API Key
-SILICON_FLOW_API_KEY=sk-your-api-key
-
-# AI 模型 (默认使用 DeepSeek V4)
-AI_MODEL=deepseek-ai/DeepSeek-V4-Flash
-
-# 前端地址
-FRONTEND_URL=http://localhost
-
-# 允许的 CORS 来源
-CORS_ORIGINS=http://localhost
-
-# 数据库路径
-DATABASE_PATH=./data/weekly.db
+```bash
+docker compose up -d --build
+docker compose logs backend
 ```
+
+默认访问 [http://localhost/weekly/](http://localhost/weekly/)。数据库保存在宿主机的 `backend/data/`。当前后端健康检查访问了需要登录的接口，容器可能显示 `unhealthy`。请以页面可访问、能登录并读取周报为准。
 
 ## API 接口
 
-| 模块 | 路径 | 方法 | 说明 |
-|------|------|------|------|
-| 认证 | /api/auth/login | POST | 用户登录 |
-| 认证 | /api/auth/profile | GET | 获取用户信息 |
-| 用户 | /api/users | GET | 获取用户列表 |
-| 用户 | /api/users/:id | PUT | 更新用户信息 |
-| 项目 | /api/projects | GET/POST | 项目列表/创建 |
-| 项目 | /api/projects/:id | PUT/DELETE | 更新/删除项目 |
-| 周报 | /api/reports | GET/POST | 周报列表/创建 |
-| 周报 | /api/reports/:id | GET/PUT/DELETE | 周报详情/更新/删除 |
-| 统计 | /api/stats | GET | 获取统计数据 |
-| 汇总 | /api/summary | GET | 周报汇总 |
-| AI | /api/ai/generate | POST | AI 生成周报 |
-| 导出 | /api/export | POST | 导出文档 |
+| 模块 | 方法与路径 |
+| --- | --- |
+| 登录与账户 | `POST /api/auth/login`、`GET /api/auth/profile` |
+| 项目 | `GET /api/projects` |
+| 周报 | `GET /api/reports/my`、`POST /api/reports/submit` |
+| 团队汇总与统计 | `GET /api/summary`、`GET /api/stats/overview`（管理员） |
+| AI 润色 | `POST /api/ai/polish`、`POST /api/ai/polish-stream` |
+| 文档导出 | `GET /api/export/word`、`GET /api/export/pdf` |
 
-## 默认账号
+完整路由及权限要求见 [后端路由目录](backend/src/routes)。
 
-系统首次启动时会自动创建管理员账号：
+## 技术栈与项目结构
 
-- **用户名**: `laodeng`
-- **密码**: 首次启动时生成，查看后端日志获取临时密码
-
-**注意**: 首次登录后请立即修改密码。
-
-## 安全特性
-
-- JWT 令牌认证
-- 密码 bcrypt 加密存储
-- CORS 跨域安全配置
-- XSS、CSRF 防护
-- 安全响应头设置
-- 管理员权限控制
+| 目录 | 技术与用途 |
+| --- | --- |
+| [`frontend/`](frontend) | Vue 3、Vite、Element Plus、ECharts |
+| [`backend/`](backend) | Node.js、Express、SQLite（sql.js）、JWT |
+| [`nginx/`](nginx) | 静态资源服务与 API 反向代理 |
 
 ## 许可证
 
-MIT License
+MIT。仓库目前尚未附单独的 `LICENSE` 文件。
