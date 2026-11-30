@@ -97,7 +97,3 @@ docker compose logs backend
 | [`frontend/`](frontend) | Vue 3、Vite、Element Plus、ECharts |
 | [`backend/`](backend) | Node.js、Express、SQLite（sql.js）、JWT |
 | [`nginx/`](nginx) | 静态资源服务与 API 反向代理 |
-
-## 许可证
-
-MIT。仓库目前尚未附单独的 `LICENSE` 文件。
